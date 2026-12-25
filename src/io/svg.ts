@@ -178,11 +178,11 @@ export function importSvg(svgText: string): IllustrationDocument {
     if (found) svg = found;
   }
   if (!svg || svg.tagName.toLowerCase() !== "svg") {
-    throw new Error("File is not an SVG document.");
+    throw new Error("文件不是 SVG 文档。");
   }
   const doc = createEmptyDocument();
   doc.layers = [];
-  doc.name = svg.getAttribute("data-name") || svg.querySelector("title")?.textContent || "Imported SVG";
+  doc.name = svg.getAttribute("data-name") || svg.querySelector("title")?.textContent || "导入的 SVG";
   const unitAttr = svg.getAttribute("data-unit");
   const widthAttr = svg.getAttribute("width") || "";
   const heightAttr = svg.getAttribute("height") || "";
@@ -207,18 +207,18 @@ export function importSvg(svgText: string): IllustrationDocument {
 
   if (layerNodes.length) {
     for (const node of layerNodes) {
-      const layer = createLayer(node.getAttribute("data-layer-name") || node.getAttribute("inkscape:label") || "Layer");
+      const layer = createLayer(node.getAttribute("data-layer-name") || node.getAttribute("inkscape:label") || "图层");
       layer.id = node.getAttribute("id") || layer.id;
       layer.visible = node.getAttribute("data-layer-visible") !== "false" && node.getAttribute("display") !== "none";
       layer.objects = readChildren(node);
       doc.layers.push(layer);
     }
   } else {
-    const layer = createLayer("Layer 1");
+    const layer = createLayer("图层 1");
     layer.objects = readChildren(svg);
     doc.layers.push(layer);
   }
-  if (!doc.layers.length) doc.layers.push(createLayer("Layer 1"));
+  if (!doc.layers.length) doc.layers.push(createLayer("图层 1"));
   return doc;
 }
 

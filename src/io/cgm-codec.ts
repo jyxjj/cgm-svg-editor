@@ -519,7 +519,7 @@ function nearestIndex(table: [number, number, number][], r: number, g: number, b
 export async function maybeGunzip(data: Uint8Array): Promise<Uint8Array> {
   if (data.length >= 2 && data[0] === 0x1f && data[1] === 0x8b) {
     if (typeof DecompressionStream === "undefined") {
-      throw new Error("Gzip-compressed CGM requires DecompressionStream.");
+      throw new Error("解压 gzip CGM 需要浏览器支持 DecompressionStream。");
     }
     const copy = new Uint8Array(data.byteLength);
     copy.set(data);

@@ -446,7 +446,7 @@ export async function importCgm(buffer: ArrayBuffer | Uint8Array): Promise<Illus
   const p = defaultPrecisions();
   const doc = createEmptyDocument();
   doc.layers = [];
-  let currentLayer: Layer = createLayer("Layer 1");
+  let currentLayer: Layer = createLayer("图层 1");
   const stack: { kind: "layer" | "grobject" | "grnode" | "other"; id: string; attrs: Record<string, string[]>; children: IllustrationObject[] }[] = [];
   let inPicture = false;
   let inBody = false;
@@ -588,7 +588,7 @@ export async function importCgm(buffer: ArrayBuffer | Uint8Array): Promise<Illus
       const node = stack.pop();
       if (!node) continue;
       if (node.kind === "layer") {
-        const layer = createLayer(node.attrs.layername?.[0] || node.id || "Layer");
+        const layer = createLayer(node.attrs.layername?.[0] || node.id || "图层");
         layer.id = node.id || layer.id;
         layer.visible = (node.attrs.visibility?.[0] || "on") !== "off";
         layer.objects = node.children;

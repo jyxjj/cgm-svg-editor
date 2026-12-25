@@ -29,14 +29,15 @@ button.primary { background: var(--accent-2); border-color: var(--accent); }
 
 .app {
   display: grid;
-  grid-template-rows: 48px 1fr 26px;
+  grid-template-rows: auto 1fr 26px;
   height: 100%;
 }
 .topbar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
-  padding: 0 10px;
+  padding: 6px 10px;
   background: var(--panel);
   border-bottom: 1px solid var(--line);
 }
@@ -44,7 +45,7 @@ button.primary { background: var(--accent-2); border-color: var(--accent); }
 .topbar .spacer { flex: 1; }
 .workspace {
   display: grid;
-  grid-template-columns: 72px 1fr 280px;
+  grid-template-columns: 76px 1fr 292px;
   min-height: 0;
 }
 .toolbar {
@@ -91,7 +92,7 @@ button.primary { background: var(--accent-2); border-color: var(--accent); }
 .layer-row.active, .obj-row.active { background: #334155; }
 .layer-row button, .obj-row button { padding: 2px 6px; font-size: 11px; }
 .props { overflow: auto; }
-.field { display: grid; grid-template-columns: 88px 1fr; gap: 6px; align-items: center; margin-bottom: 6px; font-size: 12px; }
+.field { display: grid; grid-template-columns: 72px 1fr; gap: 6px; align-items: center; margin-bottom: 6px; font-size: 12px; }
 .field input, .field select, .field textarea {
   width: 100%;
   background: #1b2027;

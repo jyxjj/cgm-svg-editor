@@ -15,7 +15,7 @@ export async function exportGif(
 ): Promise<GifExportResult> {
   const size = gifPixelSize(doc.width, doc.height, doc.unit, ppi);
   if (size.width > 65535 || size.height > 65535) {
-    throw new Error("GIF logical screen cannot exceed 65535 pixels on a side.");
+    throw new Error("GIF 逻辑屏幕单边不能超过 65535 像素。");
   }
   const svg = exportSvg(doc);
   const blobUrl = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml;charset=utf-8" }));
@@ -29,7 +29,7 @@ export async function exportGif(
   canvas.width = size.width;
   canvas.height = size.height;
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
-  if (!ctx) throw new Error("Canvas 2D is not available.");
+  if (!ctx) throw new Error("无法使用 Canvas 2D。");
   ctx.imageSmoothingEnabled = false;
   ctx.fillStyle = doc.background || "#ffffff";
   ctx.fillRect(0, 0, size.width, size.height);
@@ -43,7 +43,7 @@ function loadImage(url: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error("Could not rasterize SVG for GIF export."));
+    img.onerror = () => reject(new Error("无法将 SVG 栅格化为 GIF。"));
     img.src = url;
   });
 }
@@ -256,7 +256,7 @@ function lzwEncode(indices: Uint8Array, minCodeSize: number): number[] {
 
 export function readGifSize(bytes: Uint8Array): { width: number; height: number } {
   if (bytes.length < 10 || String.fromCharCode(...bytes.subarray(0, 6)) !== "GIF89a" && String.fromCharCode(...bytes.subarray(0, 6)) !== "GIF87a") {
-    throw new Error("Not a GIF file.");
+    throw new Error("不是 GIF 文件。");
   }
   return { width: bytes[6] | (bytes[7] << 8), height: bytes[8] | (bytes[9] << 8) };
 }

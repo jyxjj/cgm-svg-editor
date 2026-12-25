@@ -57,7 +57,7 @@ export class Editor {
   panX = 40;
   panY = 40;
   activeLayerId: string;
-  status = "Ready";
+  status = "就绪";
   draft: IllustrationObject | null = null;
   hover: Point | null = null;
   selectedNode: NodeRef | null = null;
@@ -98,7 +98,7 @@ export class Editor {
     this.undoStack = [];
     this.redoStack = [];
     this.draft = null;
-    this.status = `Opened ${doc.name}`;
+    this.status = `已打开 ${doc.name}`;
     this.notify();
   }
 
@@ -114,7 +114,7 @@ export class Editor {
     this.redoStack.push(cloneDocument(this.doc));
     this.doc = prev;
     this.selection.clear();
-    this.status = "Undo";
+    this.status = "已撤销";
     this.notify();
   }
 
@@ -124,7 +124,7 @@ export class Editor {
     this.undoStack.push(cloneDocument(this.doc));
     this.doc = next;
     this.selection.clear();
-    this.status = "Redo";
+    this.status = "已重做";
     this.notify();
   }
 
@@ -210,7 +210,7 @@ export class Editor {
           this.selectedNode = node;
           this.checkpoint();
           this.drag = { kind: "node", start: docP, last: docP, node, snapshot: cloneDocument(this.doc) };
-          this.status = "Drag node — snaps to points and segments";
+          this.status = "拖动节点，可吸附到点和线段";
           this.notify();
           return;
         }
@@ -258,7 +258,7 @@ export class Editor {
     if (this.tool === "polyline") {
       this.polyPoints.push(snapped);
       this.draft = createPolyline([...this.polyPoints]);
-      this.status = "Polyline: click to add points, double-click or Enter to finish";
+      this.status = "折线：单击添加点，双击或按 Enter 结束";
       this.notify();
       return;
     }
@@ -266,18 +266,18 @@ export class Editor {
       if (!this.pathSegs.length) this.pathSegs.push({ type: "M", x: snapped.x, y: snapped.y });
       else this.pathSegs.push({ type: "L", x: snapped.x, y: snapped.y });
       this.draft = createPath([...this.pathSegs]);
-      this.status = "Path: click for corners, drag for curves, Enter to finish";
+      this.status = "路径：单击画折角，拖动画曲线，按 Enter 结束";
       this.drag = { kind: "create", start: snapped, last: snapped };
       this.notify();
       return;
     }
     if (this.tool === "text") {
       this.checkpoint();
-      const text = createText(snapped.x, snapped.y, "Text");
+      const text = createText(snapped.x, snapped.y, "文字");
       this.activeLayer()?.objects.push(text);
       this.selection = new Set([text.id]);
       this.tool = "select";
-      this.status = "Text added — edit the string in Properties";
+      this.status = "已添加文字，请在属性中修改内容";
       this.notify();
       return;
     }
@@ -384,7 +384,7 @@ export class Editor {
   addPointAt(p: Point): void {
     const obj = this.editableSelection();
     if (!obj) {
-      this.status = "Select a path or polyline to add a point";
+      this.status = "请先选择路径或折线，再添加点";
       this.notify();
       return;
     }
@@ -392,12 +392,12 @@ export class Editor {
     const ref = addNodeOnSegment(obj, this.applySnap(p), 8 / this.zoom);
     if (!ref) {
       this.undoStack.pop();
-      this.status = "Click a segment to add a point";
+      this.status = "请单击线段以添加点";
       this.notify();
       return;
     }
     this.selectedNode = ref;
-    this.status = "Point added";
+    this.status = "已添加点";
     this.notify();
   }
 
@@ -407,12 +407,12 @@ export class Editor {
     this.checkpoint();
     if (!deleteNode(obj, this.selectedNode)) {
       this.undoStack.pop();
-      this.status = "Need at least two points";
+      this.status = "至少需要保留两个点";
       this.notify();
       return true;
     }
     this.selectedNode = null;
-    this.status = "Point deleted";
+    this.status = "已删除点";
     this.notify();
     return true;
   }
@@ -458,7 +458,7 @@ export class Editor {
       const obj = createPolyline([...this.polyPoints]);
       this.activeLayer()?.objects.push(obj);
       this.selection = new Set([obj.id]);
-      this.status = "Polyline created";
+      this.status = "已创建折线";
     }
     this.polyPoints = [];
     this.draft = null;
@@ -472,7 +472,7 @@ export class Editor {
       const obj = createPath([...this.pathSegs]);
       this.activeLayer()?.objects.push(obj);
       this.selection = new Set([obj.id]);
-      this.status = "Path created";
+      this.status = "已创建路径";
     }
     this.pathSegs = [];
     this.draft = null;
@@ -485,7 +485,7 @@ export class Editor {
     this.checkpoint();
     deleteObjects(this.doc, this.selection);
     this.selection.clear();
-    this.status = "Deleted";
+    this.status = "已删除";
     this.notify();
   }
 
@@ -495,7 +495,7 @@ export class Editor {
     const ids = this.selection;
     const picked = layer.objects.filter((o) => ids.has(o.id));
     if (picked.length < (asHotspot ? 1 : 2)) {
-      this.status = asHotspot ? "Select at least one object to hotspot" : "Select two or more objects to group";
+      this.status = asHotspot ? "请至少选择一个对象以创建热点" : "请至少选择两个对象以组合";
       this.notify();
       return;
     }
@@ -504,11 +504,11 @@ export class Editor {
     const group = createGroup(picked, asHotspot);
     if (asHotspot && group.hotspot) {
       group.hotspot.id = `hs-${group.id.slice(-4)}`;
-      group.hotspot.screentip = "Hotspot";
+      group.hotspot.screentip = "热点";
     }
     layer.objects.push(group);
     this.selection = new Set([group.id]);
-    this.status = asHotspot ? "Hotspot created" : "Grouped";
+    this.status = asHotspot ? "已创建热点" : "已组合";
     this.notify();
   }
 
@@ -528,13 +528,13 @@ export class Editor {
     }
     layer.objects = next;
     this.selection = newSel;
-    this.status = "Ungrouped";
+    this.status = "已取消组合";
     this.notify();
   }
 
   addLayer(): void {
     this.checkpoint();
-    const layer = createLayer(`Layer ${this.doc.layers.length + 1}`);
+    const layer = createLayer(`图层 ${this.doc.layers.length + 1}`);
     this.doc.layers.push(layer);
     this.activeLayerId = layer.id;
     this.notify();
@@ -614,7 +614,7 @@ export class Editor {
     this.checkpoint();
     this.activeLayer()?.objects.push(this.draft);
     this.selection = new Set([this.draft.id]);
-    this.status = `${this.draft.name} created`;
+    this.status = `已创建${this.draft.name}`;
     this.draft = null;
     this.tool = "select";
     this.notify();
@@ -682,20 +682,20 @@ function hitHandle(box: BBox, p: Point, tol: number): Handle | null {
 function toolLabel(tool: ToolId): string {
   switch (tool) {
     case "select":
-      return "Select, move, resize, rotate";
+      return "选择、移动、缩放、旋转";
     case "polyline":
-      return "Polyline: click points, Enter to finish";
+      return "折线：单击加点，按 Enter 结束";
     case "rectangle":
-      return "Rectangle: drag";
+      return "矩形：拖动绘制";
     case "ellipse":
-      return "Ellipse: drag";
+      return "椭圆：拖动绘制";
     case "arc":
-      return "Arc: drag from centre";
+      return "圆弧：从圆心拖动";
     case "path":
-      return "Path: click or drag, Enter to finish";
+      return "路径：单击或拖动，按 Enter 结束";
     case "text":
-      return "Text: click to place";
+      return "文字：单击放置";
     case "pan":
-      return "Pan";
+      return "平移";
   }
 }

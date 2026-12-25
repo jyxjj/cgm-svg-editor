@@ -59,7 +59,7 @@ export function mountApp(root: HTMLElement): Editor {
     const obj = editor.editableSelection();
     const nodes = editor.nodePoints().filter((n) => n.ref.kind === "anchor");
     if (!obj || nodes.length < 2) {
-      editor.status = "Select a path or polyline, then add a point on a segment";
+      editor.status = "请先选择路径或折线，再在线段上添加点";
       editor.notify();
       return;
     }
@@ -69,7 +69,7 @@ export function mountApp(root: HTMLElement): Editor {
   });
   root.querySelector("#btn-del-point")?.addEventListener("click", () => {
     if (!editor.deleteSelectedNode()) {
-      editor.status = "Select a node, then delete the point";
+      editor.status = "请先选择一个节点，再删除该点";
       editor.notify();
     }
   });
@@ -82,27 +82,27 @@ export function mountApp(root: HTMLElement): Editor {
     const svg = exportSvg(editor.doc);
     rememberExport("svg", svg);
     download("illustration.svg", svg, "image/svg+xml");
-    editor.status = "Exported SVG with layers, hotspots, and hatch metadata";
+    editor.status = "已导出 SVG，包含图层、热点和剖面线信息";
     editor.notify();
   });
   root.querySelector("#btn-export-cgm")?.addEventListener("click", () => {
     const cgm = exportCgm(editor.doc);
     rememberExport("cgm", cgm);
     download("illustration.cgm", cgm, "image/cgm");
-    editor.status = `Exported binary CGM (${cgm.length} bytes)`;
+    editor.status = `已导出二进制 CGM（${cgm.length} 字节）`;
     editor.notify();
   });
   root.querySelector("#btn-export-gif")?.addEventListener("click", async () => {
     try {
-      editor.status = "Exporting 300 PPI GIF…";
+      editor.status = "正在导出 300 PPI GIF…";
       editor.notify();
       const gif = await exportGif(editor.doc, 300);
       rememberExport("gif", gif.bytes, { pixelWidth: gif.pixelWidth, pixelHeight: gif.pixelHeight, ppi: gif.ppi });
       download("illustration-300ppi.gif", gif.bytes, "image/gif");
-      editor.status = `GIF ${gif.pixelWidth}×${gif.pixelHeight}px at 300 PPI (GIF stores pixels, not PPI)`;
+      editor.status = `GIF ${gif.pixelWidth}×${gif.pixelHeight} 像素，按 300 PPI 计算（GIF 本身不保存 PPI）`;
       editor.notify();
     } catch (err) {
-      editor.status = err instanceof Error ? err.message : "GIF export failed";
+      editor.status = err instanceof Error ? err.message : "GIF 导出失败";
       editor.notify();
     }
   });
@@ -118,7 +118,7 @@ export function mountApp(root: HTMLElement): Editor {
         editor.setDoc(await importCgm(await file.arrayBuffer()));
       }
     } catch (err) {
-      editor.status = err instanceof Error ? err.message : "Import failed";
+      editor.status = err instanceof Error ? err.message : "导入失败";
       editor.notify();
     }
   });
@@ -225,33 +225,33 @@ function layout(): string {
   return `
   <div class="app">
     <header class="topbar">
-      <div class="brand">Illustration Editor</div>
-      <button id="btn-import">Import</button>
-      <button id="btn-export-svg" class="primary">Export SVG</button>
-      <button id="btn-export-cgm" class="primary">Export CGM</button>
-      <button id="btn-export-gif" class="primary">Export GIF 300 PPI</button>
+      <div class="brand">插图编辑器</div>
+      <button id="btn-import">导入</button>
+      <button id="btn-export-svg" class="primary">导出 SVG</button>
+      <button id="btn-export-cgm" class="primary">导出 CGM</button>
+      <button id="btn-export-gif" class="primary">导出 GIF 300 PPI</button>
       <div class="spacer"></div>
-      <button id="btn-undo">Undo</button>
-      <button id="btn-redo">Redo</button>
-      <button id="btn-snap" class="active">Snap</button>
-      <button id="btn-delete">Delete</button>
-      <button id="btn-add-point">Add point</button>
-      <button id="btn-del-point">Delete point</button>
-      <button id="btn-group">Group</button>
-      <button id="btn-ungroup">Ungroup</button>
-      <button id="btn-hotspot">Hotspot</button>
+      <button id="btn-undo">撤销</button>
+      <button id="btn-redo">重做</button>
+      <button id="btn-snap" class="active">吸附</button>
+      <button id="btn-delete">删除</button>
+      <button id="btn-add-point">添加点</button>
+      <button id="btn-del-point">删除点</button>
+      <button id="btn-group">组合</button>
+      <button id="btn-ungroup">取消组合</button>
+      <button id="btn-hotspot">热点</button>
       <input id="file-input" class="hidden-file" type="file" accept=".svg,.cgm,image/svg+xml" />
     </header>
     <div class="workspace">
       <nav class="toolbar">
-        <button data-tool="select" class="active">Select</button>
-        <button data-tool="polyline">Polyline</button>
-        <button data-tool="rectangle">Rect</button>
-        <button data-tool="ellipse">Ellipse</button>
-        <button data-tool="arc">Arc</button>
-        <button data-tool="path">Path</button>
-        <button data-tool="text">Text</button>
-        <button data-tool="pan">Pan</button>
+        <button data-tool="select" class="active">选择</button>
+        <button data-tool="polyline">折线</button>
+        <button data-tool="rectangle">矩形</button>
+        <button data-tool="ellipse">椭圆</button>
+        <button data-tool="arc">圆弧</button>
+        <button data-tool="path">路径</button>
+        <button data-tool="text">文字</button>
+        <button data-tool="pan">平移</button>
       </nav>
       <div class="stage-wrap" id="stage-wrap">
         <div class="stage" id="stage"></div>
@@ -259,24 +259,24 @@ function layout(): string {
       </div>
       <aside class="side">
         <section class="panel">
-          <h2>Document</h2>
-          <div class="field"><label>Width</label><input id="doc-width" type="number" step="0.1" /></div>
-          <div class="field"><label>Height</label><input id="doc-height" type="number" step="0.1" /></div>
-          <div class="field"><label>Unit</label><select id="doc-unit"><option value="mm">mm</option><option value="in">in</option></select></div>
-          <p class="hint">GIF pixels = physical size × 300. GIF itself cannot store PPI.</p>
+          <h2>文档</h2>
+          <div class="field"><label>宽度</label><input id="doc-width" type="number" step="0.1" /></div>
+          <div class="field"><label>高度</label><input id="doc-height" type="number" step="0.1" /></div>
+          <div class="field"><label>单位</label><select id="doc-unit"><option value="mm">毫米</option><option value="in">英寸</option></select></div>
+          <p class="hint">GIF 像素 = 物理尺寸 × 300。GIF 本身不能保存 PPI。</p>
         </section>
         <section class="panel layers">
-          <h2>Layers</h2>
-          <button id="btn-add-layer">Add layer</button>
+          <h2>图层</h2>
+          <button id="btn-add-layer">添加图层</button>
           <div id="layers"></div>
         </section>
         <section class="panel props">
-          <h2>Properties</h2>
+          <h2>属性</h2>
           <div id="props"></div>
         </section>
       </aside>
     </div>
-    <footer class="statusbar"><span id="status">Ready</span><span id="cursor"></span></footer>
+    <footer class="statusbar"><span id="status">就绪</span><span id="cursor"></span></footer>
   </div>`;
 }
 
@@ -305,10 +305,10 @@ function syncChrome(root: HTMLElement, editor: Editor): void {
         )
         .join("");
       return `<div class="layer-row ${layer.id === editor.activeLayerId ? "active" : ""}" data-layer-id="${layer.id}">
-        <button data-act="toggle-layer">${layer.visible ? "Hide" : "Show"}</button>
+        <button data-act="toggle-layer">${layer.visible ? "隐藏" : "显示"}</button>
         <strong>${escapeHtml(layer.name)}</strong>
-        <button data-act="layer-up" title="Raise layer">↑</button>
-        <button data-act="layer-down" title="Lower layer">↓</button>
+        <button data-act="layer-up" title="上移图层">↑</button>
+        <button data-act="layer-down" title="下移图层">↓</button>
       </div>${objs}`;
     })
     .join("");
@@ -316,7 +316,7 @@ function syncChrome(root: HTMLElement, editor: Editor): void {
   const props = root.querySelector("#props")!;
   const selected = editor.selectedObjects();
   if (!selected.length) {
-    props.innerHTML = `<p class="hint">Select an object to edit stroke, fill, hatch, text, or hotspot fields.</p>`;
+    props.innerHTML = `<p class="hint">选择一个对象以编辑描边、填充、剖面线、文字或热点字段。</p>`;
     return;
   }
   const obj = selected[0];
@@ -326,26 +326,26 @@ function syncChrome(root: HTMLElement, editor: Editor): void {
 function propForm(obj: IllustrationObject): string {
   const hs = obj.hotspot;
   return `
-    <div class="field"><label>Name</label><input data-prop="name" value="${escapeHtml(obj.name)}" /></div>
-    <div class="field"><label>Stroke</label><input data-prop="stroke" type="color" value="${toColor(obj.stroke.color)}" /></div>
-    <div class="field"><label>Width</label><input data-prop="strokeWidth" type="number" step="0.05" value="${obj.stroke.width}" /></div>
-    <div class="field"><label>Fill</label><select data-prop="fillKind">
-      <option value="none" ${obj.fill.kind === "none" ? "selected" : ""}>None</option>
-      <option value="solid" ${obj.fill.kind === "solid" ? "selected" : ""}>Solid</option>
-      <option value="hatch" ${obj.fill.kind === "hatch" ? "selected" : ""}>Hatch</option>
+    <div class="field"><label>名称</label><input data-prop="name" value="${escapeHtml(obj.name)}" /></div>
+    <div class="field"><label>描边</label><input data-prop="stroke" type="color" value="${toColor(obj.stroke.color)}" /></div>
+    <div class="field"><label>线宽</label><input data-prop="strokeWidth" type="number" step="0.05" value="${obj.stroke.width}" /></div>
+    <div class="field"><label>填充</label><select data-prop="fillKind">
+      <option value="none" ${obj.fill.kind === "none" ? "selected" : ""}>无</option>
+      <option value="solid" ${obj.fill.kind === "solid" ? "selected" : ""}>实心</option>
+      <option value="hatch" ${obj.fill.kind === "hatch" ? "selected" : ""}>剖面线</option>
     </select></div>
-    <div class="field"><label>Fill colour</label><input data-prop="fillColor" type="color" value="${toColor(obj.fill.color)}" /></div>
-    <div class="field"><label>Hatch angle</label><input data-prop="hatchAngle" type="number" value="${obj.fill.hatch.angle}" /></div>
-    <div class="field"><label>Hatch gap</label><input data-prop="hatchSpacing" type="number" step="0.1" value="${obj.fill.hatch.spacing}" /></div>
-    <div class="field"><label>Hatch colour</label><input data-prop="hatchColor" type="color" value="${toColor(obj.fill.hatch.color)}" /></div>
-    <div class="field"><label>Crosshatch</label><input data-prop="hatchCross" type="checkbox" ${obj.fill.hatch.cross ? "checked" : ""} /></div>
-    <div class="field"><label>Rotation</label><input data-prop="rotation" type="number" value="${obj.rotation}" /></div>
-    ${obj.type === "text" ? `<div class="field"><label>Text</label><input data-prop="text" value="${escapeHtml(obj.text)}" /></div>
-    <div class="field"><label>Font size</label><input data-prop="fontSize" type="number" step="0.1" value="${obj.fontSize}" /></div>` : ""}
-    <div class="field"><label>Hotspot id</label><input data-prop="hsId" value="${escapeHtml(hs?.id || "")}" /></div>
-    <div class="field"><label>Link</label><input data-prop="hsLink" value="${escapeHtml(hs?.link || "")}" /></div>
-    <div class="field"><label>Screentip</label><input data-prop="hsTip" value="${escapeHtml(hs?.screentip || "")}" /></div>
-    ${obj.type === "path" || obj.type === "polyline" ? `<p class="hint">Nodes: click a square to select, drag to move, double-click a segment to add, Delete point to remove. Snap hits points and segments.</p>` : ""}
+    <div class="field"><label>填充颜色</label><input data-prop="fillColor" type="color" value="${toColor(obj.fill.color)}" /></div>
+    <div class="field"><label>剖面角度</label><input data-prop="hatchAngle" type="number" value="${obj.fill.hatch.angle}" /></div>
+    <div class="field"><label>剖面间距</label><input data-prop="hatchSpacing" type="number" step="0.1" value="${obj.fill.hatch.spacing}" /></div>
+    <div class="field"><label>剖面颜色</label><input data-prop="hatchColor" type="color" value="${toColor(obj.fill.hatch.color)}" /></div>
+    <div class="field"><label>交叉剖面</label><input data-prop="hatchCross" type="checkbox" ${obj.fill.hatch.cross ? "checked" : ""} /></div>
+    <div class="field"><label>旋转</label><input data-prop="rotation" type="number" value="${obj.rotation}" /></div>
+    ${obj.type === "text" ? `<div class="field"><label>文字</label><input data-prop="text" value="${escapeHtml(obj.text)}" /></div>
+    <div class="field"><label>字号</label><input data-prop="fontSize" type="number" step="0.1" value="${obj.fontSize}" /></div>` : ""}
+    <div class="field"><label>热点编号</label><input data-prop="hsId" value="${escapeHtml(hs?.id || "")}" /></div>
+    <div class="field"><label>链接</label><input data-prop="hsLink" value="${escapeHtml(hs?.link || "")}" /></div>
+    <div class="field"><label>屏幕提示</label><input data-prop="hsTip" value="${escapeHtml(hs?.screentip || "")}" /></div>
+    ${obj.type === "path" || obj.type === "polyline" ? `<p class="hint">节点：单击方块选中，拖动移动，双击线段添加，用“删除点”移除。吸附可命中点和线段。</p>` : ""}
   `;
 }
 

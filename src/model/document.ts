@@ -43,12 +43,12 @@ function base(type: IllustrationObject["type"], name: string) {
 }
 
 export function createPolyline(points: { x: number; y: number }[], closed = false): PolylineObject {
-  return { ...base("polyline", closed ? "Polygon" : "Polyline"), type: "polyline", points, closed };
+  return { ...base("polyline", closed ? "多边形" : "折线"), type: "polyline", points, closed };
 }
 
 export function createRectangle(x: number, y: number, width: number, height: number): RectangleObject {
   return {
-    ...base("rectangle", "Rectangle"),
+    ...base("rectangle", "矩形"),
     type: "rectangle",
     x,
     y,
@@ -59,7 +59,7 @@ export function createRectangle(x: number, y: number, width: number, height: num
 }
 
 export function createEllipse(cx: number, cy: number, rx: number, ry: number): EllipseObject {
-  return { ...base("ellipse", "Ellipse"), type: "ellipse", cx, cy, rx, ry };
+  return { ...base("ellipse", "椭圆"), type: "ellipse", cx, cy, rx, ry };
 }
 
 export function createArc(
@@ -71,7 +71,7 @@ export function createArc(
   endAngle: number,
 ): ArcObject {
   return {
-    ...base("arc", "Arc"),
+    ...base("arc", "圆弧"),
     type: "arc",
     cx,
     cy,
@@ -84,12 +84,12 @@ export function createArc(
 }
 
 export function createPath(segs: PathObject["segs"]): PathObject {
-  return { ...base("path", "Path"), type: "path", segs };
+  return { ...base("path", "路径"), type: "path", segs };
 }
 
 export function createText(x: number, y: number, text: string): TextObject {
   return {
-    ...base("text", "Text"),
+    ...base("text", "文字"),
     type: "text",
     x,
     y,
@@ -103,11 +103,11 @@ export function createText(x: number, y: number, text: string): TextObject {
 
 export function createGroup(children: IllustrationObject[], hotspot = false): GroupObject {
   return {
-    ...base("group", hotspot ? "Hotspot" : "Group"),
+    ...base("group", hotspot ? "热点" : "组合"),
     type: "group",
     children,
     hotspot: hotspot
-      ? { id: uid("hs"), link: "", screentip: "", name: "Hotspot" }
+      ? { id: uid("hs"), link: "", screentip: "", name: "热点" }
       : null,
   };
 }
@@ -117,9 +117,9 @@ export function createLayer(name: string): Layer {
 }
 
 export function createEmptyDocument(): IllustrationDocument {
-  const layer = createLayer("Layer 1");
+  const layer = createLayer("图层 1");
   return {
-    name: "Untitled illustration",
+    name: "未命名插图",
     unit: "mm",
     width: 200,
     height: 150,

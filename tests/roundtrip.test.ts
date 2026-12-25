@@ -58,7 +58,7 @@ describe("SVG roundtrip", () => {
   it("preserves layers, hatch properties, and hotspots", () => {
     const doc = sampleDoc();
     const svg = exportSvg(doc);
-    expect(svg).toContain('data-layer-name="Layer 1"');
+    expect(svg).toContain('data-layer-name="图层 1"');
     expect(svg).toContain('data-hotspot-id="pump"');
     expect(svg).toContain('data-fill="hatch"');
     const back = importSvg(svg);
@@ -80,7 +80,7 @@ describe("CGM roundtrip", () => {
     const back = await importCgm(bytes);
     expect(back.layers.length).toBeGreaterThanOrEqual(2);
     const names = back.layers.map((l) => l.name);
-    expect(names).toContain("Layer 1");
+    expect(names).toContain("图层 1");
     expect(names).toContain("Notes");
     const all = back.layers.flatMap((l) => l.objects);
     const hotspot = all.find((o) => o.hotspot?.id === "pump" || o.hotspot?.link.includes("pump"));
