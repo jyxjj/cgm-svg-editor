@@ -1,0 +1,22 @@
+{
+  "name": "cgm-svg-editor",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Browser technical-illustration editor with SVG, CGM, and 300 PPI GIF export",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "generate-samples": "tsx scripts/generate-samples.ts"
+  },
+  "devDependencies": {
+    "happy-dom": "^15.11.7",
+    "puppeteer-core": "^26.3.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.6",
+    "vitest": "^2.1.8"
+  }
+}
