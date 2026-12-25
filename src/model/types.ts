@@ -103,6 +103,9 @@ export interface PathObject extends BaseObject {
   segs: PathSeg[];
 }
 
+export type TextAlignH = "left" | "centre" | "right";
+export type TextAlignV = "top" | "cap" | "half" | "base" | "bottom";
+
 export interface TextObject extends BaseObject {
   type: "text";
   x: number;
@@ -110,6 +113,8 @@ export interface TextObject extends BaseObject {
   text: string;
   fontFamily: string;
   fontSize: number;
+  alignH: TextAlignH;
+  alignV: TextAlignV;
 }
 
 export interface GroupObject extends BaseObject {

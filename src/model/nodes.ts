@@ -66,8 +66,19 @@ export function moveNode(obj: IllustrationObject, ref: NodeRef, p: Point): void 
   const seg = obj.segs[ref.index];
   if (!seg) return;
   if (ref.kind === "anchor") {
+    const dx = p.x - (seg.x ?? p.x);
+    const dy = p.y - (seg.y ?? p.y);
     seg.x = p.x;
     seg.y = p.y;
+    if (seg.type === "C") {
+      if (seg.x2 != null) seg.x2 += dx;
+      if (seg.y2 != null) seg.y2 += dy;
+    }
+    const next = obj.segs[ref.index + 1];
+    if (next?.type === "C") {
+      if (next.x1 != null) next.x1 += dx;
+      if (next.y1 != null) next.y1 += dy;
+    }
   } else if (ref.handle === 1) {
     seg.x1 = p.x;
     seg.y1 = p.y;
@@ -75,6 +86,74 @@ export function moveNode(obj: IllustrationObject, ref: NodeRef, p: Point): void 
     seg.x2 = p.x;
     seg.y2 = p.y;
   }
+}
+
+export function polylineToPath(line: PolylineObject): PathObject {
+  const segs: PathSeg[] = line.points.map((pt, index) => ({
+    type: index === 0 ? "M" : "L",
+    x: pt.x,
+    y: pt.y,
+  }));
+  if (line.closed && line.points.length) segs.push({ type: "Z" });
+  return {
+    ...line,
+    type: "path",
+    name: line.name === "折线" || line.name === "多边形" ? "路径" : line.name,
+    segs,
+  };
+}
+
+export function convertSegmentToCurve(obj: IllustrationObject, p: Point, tol: number): PathObject | null {
+  const path = obj.type === "polyline" ? polylineToPath(obj) : obj.type === "path" ? obj : null;
+  if (!path) return null;
+  const hit = pathSegmentHits(path, p, tol) ?? nearestPathSegment(path);
+  if (!hit) return null;
+  const seg = path.segs[hit.segIndex];
+  if (!seg || seg.type === "C") return path;
+  if (seg.type !== "L" && seg.type !== "M") return path;
+  const start = previousAnchor(path.segs, hit.segIndex);
+  const end = { x: seg.x ?? start.x, y: seg.y ?? start.y };
+  path.segs[hit.segIndex] = {
+    type: "C",
+    x1: start.x + (end.x - start.x) / 3,
+    y1: start.y + (end.y - start.y) / 3,
+    x2: start.x + (2 * (end.x - start.x)) / 3,
+    y2: start.y + (2 * (end.y - start.y)) / 3,
+    x: end.x,
+    y: end.y,
+  };
+  return path;
+}
+
+export function convertSegmentToLine(obj: IllustrationObject, p: Point, tol: number): boolean {
+  if (obj.type !== "path") return false;
+  const hit = pathSegmentHits(obj, p, tol);
+  if (!hit) return false;
+  const seg = obj.segs[hit.segIndex];
+  if (!seg || seg.type !== "C") return false;
+  obj.segs[hit.segIndex] = { type: "L", x: seg.x, y: seg.y };
+  return true;
+}
+
+export function pathHandleLines(obj: PathObject): { a: Point; b: Point }[] {
+  const lines: { a: Point; b: Point }[] = [];
+  obj.segs.forEach((seg, index) => {
+    if (seg.type !== "C" || seg.x == null || seg.y == null) return;
+    const start = previousAnchor(obj.segs, index);
+    if (seg.x1 != null && seg.y1 != null) lines.push({ a: start, b: { x: seg.x1, y: seg.y1 } });
+    if (seg.x2 != null && seg.y2 != null) lines.push({ a: { x: seg.x, y: seg.y }, b: { x: seg.x2, y: seg.y2 } });
+  });
+  return lines;
+}
+
+function nearestPathSegment(obj: PathObject): { segIndex: number; point: Point; t: number } | null {
+  for (let i = 0; i < obj.segs.length; i++) {
+    const seg = obj.segs[i];
+    if ((seg.type === "L" || seg.type === "C") && seg.x != null && seg.y != null) {
+      return { segIndex: i, point: { x: seg.x, y: seg.y }, t: 0.5 };
+    }
+  }
+  return null;
 }
 
 export function deleteNode(obj: IllustrationObject, ref: NodeRef): boolean {

@@ -1,11 +1,12 @@
 import { Editor } from "../editor/editor";
-import { findInDocument } from "../model/document";
+import { findInDocument, hotspotNumber, setHotspotNumber } from "../model/document";
 import { objectBBox } from "../model/geometry";
 import type { FillKind, IllustrationObject } from "../model/types";
-import { exportCgm, importCgm } from "../io/cgm";
+import { exportCgm } from "../io/cgm";
+import { importCgmPreferred } from "../io/cgm-backend";
 import { exportGif } from "../io/gif";
 import { exportSvg, importSvg } from "../io/svg";
-import { renderDocumentSvg } from "../render/svg-view";
+import { blitCache, blitSprite, paintLiveObjects, SceneCache } from "../render/canvas-view";
 
 export function mountApp(root: HTMLElement): Editor {
   const editor = new Editor();
@@ -15,35 +16,77 @@ export function mountApp(root: HTMLElement): Editor {
   const fileInput = root.querySelector<HTMLInputElement>("#file-input")!;
   let space = false;
   let lastScreen: { x: number; y: number } | null = null;
+  let frame = 0;
+  const cache = new SceneCache();
+  const view = document.createElement("canvas");
+  view.id = "view";
+  stage.appendChild(view);
 
-  const redraw = () => {
-    const preview = editor.draft
-      ? {
-          ...editor.doc,
-          layers: editor.doc.layers.map((layer) =>
-            layer.id === editor.activeLayerId
-              ? { ...layer, objects: [...layer.objects, editor.draft!] }
-              : layer,
-          ),
-        }
-      : editor.doc;
-    const view = renderDocumentSvg(preview, { grid: editor.snap ? editor.grid : 0, showHotspots: true });
-    stage.innerHTML = view;
-    const svg = stage.querySelector("svg");
-    if (svg) {
-      svg.style.position = "absolute";
-      svg.style.left = `${editor.panX}px`;
-      svg.style.top = `${editor.panY}px`;
-      svg.style.width = `${editor.doc.width * editor.zoom}px`;
-      svg.style.height = `${editor.doc.height * editor.zoom}px`;
-      svg.style.background = "#fff";
-      svg.style.boxShadow = "0 8px 24px rgba(0,0,0,.25)";
-    }
-    drawOverlay(overlay, editor, stage.getBoundingClientRect());
-    syncChrome(root, editor);
+  const placeView = () => {
+    view.style.position = "absolute";
+    view.style.left = `${editor.panX}px`;
+    view.style.top = `${editor.panY}px`;
+    view.style.background = "#fff";
+    view.style.boxShadow = "0 8px 24px rgba(0,0,0,.25)";
   };
 
-  editor.subscribe(redraw);
+  const paintView = (live: boolean) => {
+    const kind = editor.dragKind();
+    const skipIds =
+      live && (kind === "move" || kind === "node" || kind === "resize" || kind === "rotate")
+        ? new Set(editor.selection)
+        : undefined;
+    const grid = editor.snap ? editor.grid : 0;
+    cache.ensure(editor.doc, { zoom: editor.zoom, grid, showHotspots: true, skipIds });
+    const ctx = blitCache(view, cache.canvas, editor.doc, editor.zoom);
+    if (!ctx) return;
+    if (skipIds && kind === "move") {
+      const selected = editor.selectedObjects();
+      cache.ensureSprite(selected, editor.doc, editor.zoom);
+      const delta = editor.previewMove();
+      blitSprite(view, cache.sprite, delta.x, delta.y, editor.zoom);
+    } else if (skipIds) {
+      paintLiveObjects(ctx, editor.selectedObjects(), {
+        zoom: editor.zoom,
+        showHotspots: true,
+      });
+    }
+    if (editor.draft) {
+      paintLiveObjects(ctx, [editor.draft], { zoom: editor.zoom, showHotspots: true });
+    }
+    placeView();
+  };
+
+  const redraw = () => {
+    frame = 0;
+    const kind = editor.dragKind();
+    const viewNotify = editor.takePendingView();
+    const live = kind === "move" || kind === "node" || kind === "resize" || kind === "rotate" || !!editor.draft;
+    if (viewNotify === "full" || (!kind && viewNotify === "geometry") || !live) {
+      if (!kind) cache.invalidate();
+    }
+    paintView(live);
+    drawOverlay(overlay, editor, stage.getBoundingClientRect());
+    if (!kind || viewNotify === "full") {
+      syncChrome(root, editor);
+      syncTextEditor(root, editor);
+    } else if (kind === "node" || kind === "resize" || kind === "rotate") {
+      (root.querySelector("#status") as HTMLElement).textContent = editor.status;
+    }
+  };
+
+  const scheduleRedraw = () => {
+    if (frame) return;
+    frame = requestAnimationFrame(redraw);
+  };
+
+  editor.subscribe(scheduleRedraw);
+  editor.subscribeHover(() => {
+    const hover = editor.hover;
+    (root.querySelector("#cursor") as HTMLElement).textContent = hover
+      ? `${hover.x.toFixed(2)}, ${hover.y.toFixed(2)} ${editor.doc.unit}`
+      : "";
+  });
 
   root.querySelectorAll<HTMLButtonElement>("[data-tool]").forEach((btn) => {
     btn.addEventListener("click", () => editor.setTool(btn.dataset.tool as Editor["tool"]));
@@ -75,7 +118,10 @@ export function mountApp(root: HTMLElement): Editor {
   });
   root.querySelector("#btn-group")?.addEventListener("click", () => editor.groupSelection(false));
   root.querySelector("#btn-ungroup")?.addEventListener("click", () => editor.ungroupSelection());
-  root.querySelector("#btn-hotspot")?.addEventListener("click", () => editor.groupSelection(true));
+  root.querySelector("#btn-regroup")?.addEventListener("click", () => editor.regroupSelection());
+  root.querySelector("#btn-hotspot")?.addEventListener("click", () => editor.convertToHotspot());
+  root.querySelector("#btn-move")?.addEventListener("click", () => openMoveDialog(root, editor));
+  root.querySelector("#btn-hs-number")?.addEventListener("click", () => openHotspotDialog(root, editor));
   root.querySelector("#btn-add-layer")?.addEventListener("click", () => editor.addLayer());
   root.querySelector("#btn-import")?.addEventListener("click", () => fileInput.click());
   root.querySelector("#btn-export-svg")?.addEventListener("click", () => {
@@ -115,7 +161,15 @@ export function mountApp(root: HTMLElement): Editor {
       if (file.name.toLowerCase().endsWith(".svg") || file.type.includes("svg")) {
         editor.setDoc(importSvg(await file.text()));
       } else {
-        editor.setDoc(await importCgm(await file.arrayBuffer()));
+        const t0 = performance.now();
+        editor.status = "正在导入 CGM…";
+        editor.notify();
+        await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+        const imported = await importCgmPreferred(await file.arrayBuffer());
+        editor.setDoc(imported.doc);
+        fitDocument(editor, stageWrap.getBoundingClientRect());
+        editor.status = `已导入 CGM（${imported.source === "python" ? "Python 后端" : "浏览器解析"}），用时 ${Math.round(performance.now() - t0)} ms`;
+        editor.notify();
       }
     } catch (err) {
       editor.status = err instanceof Error ? err.message : "导入失败";
@@ -125,11 +179,25 @@ export function mountApp(root: HTMLElement): Editor {
 
   const stageWrap = root.querySelector<HTMLElement>("#stage-wrap")!;
   stageWrap.addEventListener("pointerdown", (ev) => {
+    hideMenu(root);
+    if (ev.button === 2) return;
     stageWrap.setPointerCapture(ev.pointerId);
     const rect = stageWrap.getBoundingClientRect();
     const p = editor.screenToDoc(ev.clientX, ev.clientY, rect);
     lastScreen = { x: ev.clientX, y: ev.clientY };
     editor.pointerDown(p, { shiftKey: ev.shiftKey, button: ev.button, space });
+  });
+  stageWrap.addEventListener("contextmenu", (ev) => {
+    ev.preventDefault();
+    const rect = stageWrap.getBoundingClientRect();
+    const p = editor.screenToDoc(ev.clientX, ev.clientY, rect);
+    editor.contextPoint = p;
+    const hit = editor.hitObject(p);
+    if (hit && !editor.selection.has(hit.id)) {
+      editor.selection = new Set([hit.id]);
+      editor.notify();
+    }
+    showContextMenu(root, editor, ev.clientX, ev.clientY, hit);
   });
   stageWrap.addEventListener("pointermove", (ev) => {
     const rect = stageWrap.getBoundingClientRect();
@@ -151,13 +219,18 @@ export function mountApp(root: HTMLElement): Editor {
     ev.preventDefault();
     const factor = ev.deltaY < 0 ? 1.08 : 0.92;
     editor.zoom = Math.min(20, Math.max(0.4, editor.zoom * factor));
-    editor.notify();
+    cache.invalidate();
+    paintView(false);
+    drawOverlay(overlay, editor, stage.getBoundingClientRect());
   }, { passive: false });
 
   window.addEventListener("keydown", (ev) => {
     if (ev.code === "Space") space = true;
     if (isTyping(ev)) return;
-    editor.keyDown(ev.key, { ctrl: ev.ctrlKey, meta: ev.metaKey });
+    if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(ev.key) || ((ev.ctrlKey || ev.metaKey) && ["a", "c", "x", "v", "d", "g", "z", "y"].includes(ev.key.toLowerCase()))) {
+      ev.preventDefault();
+    }
+    editor.keyDown(ev.key, { ctrl: ev.ctrlKey, meta: ev.metaKey, shiftKey: ev.shiftKey });
   });
   window.addEventListener("keyup", (ev) => {
     if (ev.code === "Space") space = false;
@@ -183,6 +256,49 @@ export function mountApp(root: HTMLElement): Editor {
       editor.selection = new Set([objId]);
       editor.notify();
     }
+  });
+  root.querySelector("#hotspots")?.addEventListener("click", (ev) => {
+    const row = (ev.target as HTMLElement).closest<HTMLElement>("[data-hotspot-id]");
+    if (!row?.dataset.hotspotId) return;
+    editor.selectHotspot(row.dataset.hotspotId);
+  });
+  root.querySelector("#hotspots")?.addEventListener("dblclick", (ev) => {
+    const row = (ev.target as HTMLElement).closest<HTMLElement>("[data-hotspot-id]");
+    if (!row?.dataset.hotspotId) return;
+    editor.selectHotspot(row.dataset.hotspotId);
+    openHotspotDialog(root, editor);
+  });
+  root.addEventListener("click", (ev) => {
+    const t = ev.target as HTMLElement;
+    if (!t.closest("#ctx-menu")) hideMenu(root);
+    const act = t.closest<HTMLElement>("[data-cmd]")?.dataset.cmd;
+    if (act) runCommand(root, editor, act);
+  });
+  root.querySelector("#move-dialog")?.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    applyMoveDialog(root, editor);
+  });
+  root.querySelector("#hotspot-dialog")?.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    applyHotspotDialog(root, editor);
+  });
+  root.querySelectorAll<HTMLButtonElement>("[data-close-dialog]").forEach((btn) => {
+    btn.addEventListener("click", () => root.querySelector(`#${btn.dataset.closeDialog}`)?.classList.add("hidden"));
+  });
+  root.querySelector("#text-editor")?.addEventListener("keydown", (ev) => {
+    const keyEv = ev as KeyboardEvent;
+    const input = ev.target as HTMLInputElement;
+    if (keyEv.key === "Enter") {
+      keyEv.preventDefault();
+      editor.commitTextEdit(input.value);
+    } else if (keyEv.key === "Escape") {
+      keyEv.preventDefault();
+      editor.cancelTextEdit();
+    }
+  });
+  root.querySelector("#text-editor")?.addEventListener("blur", (ev) => {
+    if (!editor.editingTextId) return;
+    editor.commitTextEdit((ev.target as HTMLInputElement).value);
   });
 
   root.querySelector("#props")?.addEventListener("change", (ev) => {
@@ -212,9 +328,21 @@ export function mountApp(root: HTMLElement): Editor {
     exportCgm: () => exportCgm(editor.doc),
     exportGif: () => exportGif(editor.doc, 300),
     importSvg: (text: string) => editor.setDoc(importSvg(text)),
-    importCgm: async (bytes: Uint8Array) => editor.setDoc(await importCgm(bytes)),
+    importCgm: async (bytes: Uint8Array) => {
+      const imported = await importCgmPreferred(bytes);
+      editor.setDoc(imported.doc);
+      return imported;
+    },
   };
   return editor;
+}
+
+function fitDocument(editor: Editor, rect: DOMRect): void {
+  const zx = (rect.width - 48) / Math.max(editor.doc.width, 1);
+  const zy = (rect.height - 48) / Math.max(editor.doc.height, 1);
+  editor.zoom = Math.min(8, Math.max(0.4, Math.min(zx, zy)));
+  editor.panX = 24;
+  editor.panY = 24;
 }
 
 function rememberExport(kind: string, data: string | Uint8Array, extra?: Record<string, number>): void {
@@ -239,7 +367,10 @@ function layout(): string {
       <button id="btn-del-point">删除点</button>
       <button id="btn-group">组合</button>
       <button id="btn-ungroup">取消组合</button>
+      <button id="btn-regroup">重新组合</button>
+      <button id="btn-move">移动</button>
       <button id="btn-hotspot">热点</button>
+      <button id="btn-hs-number">热点号</button>
       <input id="file-input" class="hidden-file" type="file" accept=".svg,.cgm,image/svg+xml" />
     </header>
     <div class="workspace">
@@ -270,6 +401,10 @@ function layout(): string {
           <button id="btn-add-layer">添加图层</button>
           <div id="layers"></div>
         </section>
+        <section class="panel hotspots">
+          <h2>热点</h2>
+          <div id="hotspots"></div>
+        </section>
         <section class="panel props">
           <h2>属性</h2>
           <div id="props"></div>
@@ -277,6 +412,36 @@ function layout(): string {
       </aside>
     </div>
     <footer class="statusbar"><span id="status">就绪</span><span id="cursor"></span></footer>
+    <div id="ctx-menu" class="ctx-menu hidden"></div>
+    <div id="move-dialog" class="dialog hidden">
+      <form>
+        <h3>移动</h3>
+        <p class="hint">位置按选区包围盒左下角计算，与 Cortona2D 的 Move 对话框一致。</p>
+        <div class="field"><label>位置 X</label><input name="x" type="number" step="any" /></div>
+        <div class="field"><label>位置 Y</label><input name="y" type="number" step="any" /></div>
+        <div class="field"><label>偏移 X</label><input name="dx" type="number" step="any" value="0" /></div>
+        <div class="field"><label>偏移 Y</label><input name="dy" type="number" step="any" value="0" /></div>
+        <div class="row-actions">
+          <button type="submit" class="primary">应用</button>
+          <button type="button" data-close-dialog="move-dialog">取消</button>
+        </div>
+      </form>
+    </div>
+    <div id="hotspot-dialog" class="dialog hidden">
+      <form>
+        <h3>修改热点</h3>
+        <div class="field"><label>热点号</label><input name="number" /></div>
+        <div class="field"><label>热点 ID</label><input name="id" /></div>
+        <div class="field"><label>名称</label><input name="name" /></div>
+        <div class="field"><label>屏幕提示</label><input name="tip" /></div>
+        <div class="field"><label>链接</label><input name="link" /></div>
+        <div class="row-actions">
+          <button type="submit" class="primary">应用</button>
+          <button type="button" data-close-dialog="hotspot-dialog">取消</button>
+        </div>
+      </form>
+    </div>
+    <input id="text-editor" class="text-editor hidden" />
   </div>`;
 }
 
@@ -298,12 +463,7 @@ function syncChrome(root: HTMLElement, editor: Editor): void {
   layersEl.innerHTML = [...editor.doc.layers]
     .reverse()
     .map((layer) => {
-      const objs = layer.objects
-        .map(
-          (o) =>
-            `<div class="obj-row ${editor.selection.has(o.id) ? "active" : ""}" data-obj-id="${o.id}">${o.hotspot ? "◎ " : ""}${escapeHtml(o.name)}</div>`,
-        )
-        .join("");
+      const objs = renderObjectRows(layer.objects, editor, 0);
       return `<div class="layer-row ${layer.id === editor.activeLayerId ? "active" : ""}" data-layer-id="${layer.id}">
         <button data-act="toggle-layer">${layer.visible ? "隐藏" : "显示"}</button>
         <strong>${escapeHtml(layer.name)}</strong>
@@ -312,6 +472,18 @@ function syncChrome(root: HTMLElement, editor: Editor): void {
       </div>${objs}`;
     })
     .join("");
+
+  const hotspotsEl = root.querySelector("#hotspots")!;
+  const hotspots = editor.hotspots();
+  hotspotsEl.innerHTML = hotspots.length
+    ? hotspots
+        .map((o) => {
+          const num = hotspotNumber(o) || "—";
+          const active = editor.selection.has(o.id) ? "active" : "";
+          return `<div class="obj-row ${active}" data-hotspot-id="${escapeHtml(o.hotspot!.id)}"><strong>${escapeHtml(num)}</strong><span>${escapeHtml(o.hotspot!.id)}</span></div>`;
+        })
+        .join("")
+    : `<p class="hint">当前图中没有热点。选中图形后可用右键菜单创建热点。</p>`;
 
   const props = root.querySelector("#props")!;
   const selected = editor.selectedObjects();
@@ -325,8 +497,10 @@ function syncChrome(root: HTMLElement, editor: Editor): void {
 
 function propForm(obj: IllustrationObject): string {
   const hs = obj.hotspot;
+  const number = hotspotNumber(obj);
   return `
     <div class="field"><label>名称</label><input data-prop="name" value="${escapeHtml(obj.name)}" /></div>
+    <div class="field"><label>热点号</label><input data-prop="hsNumber" value="${escapeHtml(number)}" /></div>
     <div class="field"><label>描边</label><input data-prop="stroke" type="color" value="${toColor(obj.stroke.color)}" /></div>
     <div class="field"><label>线宽</label><input data-prop="strokeWidth" type="number" step="0.05" value="${obj.stroke.width}" /></div>
     <div class="field"><label>填充</label><select data-prop="fillKind">
@@ -342,10 +516,10 @@ function propForm(obj: IllustrationObject): string {
     <div class="field"><label>旋转</label><input data-prop="rotation" type="number" value="${obj.rotation}" /></div>
     ${obj.type === "text" ? `<div class="field"><label>文字</label><input data-prop="text" value="${escapeHtml(obj.text)}" /></div>
     <div class="field"><label>字号</label><input data-prop="fontSize" type="number" step="0.1" value="${obj.fontSize}" /></div>` : ""}
-    <div class="field"><label>热点编号</label><input data-prop="hsId" value="${escapeHtml(hs?.id || "")}" /></div>
+    <div class="field"><label>热点 ID</label><input data-prop="hsId" value="${escapeHtml(hs?.id || "")}" /></div>
     <div class="field"><label>链接</label><input data-prop="hsLink" value="${escapeHtml(hs?.link || "")}" /></div>
     <div class="field"><label>屏幕提示</label><input data-prop="hsTip" value="${escapeHtml(hs?.screentip || "")}" /></div>
-    ${obj.type === "path" || obj.type === "polyline" ? `<p class="hint">节点：单击方块选中，拖动移动，双击线段添加，用“删除点”移除。吸附可命中点和线段。</p>` : ""}
+    ${obj.type === "path" || obj.type === "polyline" ? `<p class="hint">线段靠拉点改变长短和形状。拖动方块端点；Shift+单击或双击线段添加点；右键可转为贝塞尔曲线，再拖动圆点控制柄。</p>` : ""}
   `;
 }
 
@@ -354,6 +528,10 @@ function applyProp(editor: Editor, input: HTMLInputElement): void {
   if (!obj) return;
   const found = findInDocument(editor.doc, obj.id);
   if (!found) return;
+  if (input.dataset.prop === "hsNumber") {
+    editor.applyHotspotNumber(input.value);
+    return;
+  }
   editor.checkpoint();
   const prop = input.dataset.prop;
   const v = input.type === "checkbox" ? String(input.checked) : input.value;
@@ -367,7 +545,11 @@ function applyProp(editor: Editor, input: HTMLInputElement): void {
   if (prop === "hatchColor") obj.fill.hatch.color = v;
   if (prop === "hatchCross") obj.fill.hatch.cross = v === "true";
   if (prop === "rotation") obj.rotation = Number(v);
-  if (prop === "text" && obj.type === "text") obj.text = v;
+  if (prop === "text" && obj.type === "text") {
+    obj.text = v;
+    const host = editor.hotspotHost(obj.id);
+    if (host?.hotspot) setHotspotNumber(host, v);
+  }
   if (prop === "fontSize" && obj.type === "text") obj.fontSize = Number(v);
   if (prop === "hsId" || prop === "hsLink" || prop === "hsTip") {
     if (!obj.hotspot) obj.hotspot = { id: obj.id, link: "", screentip: "", name: obj.name };
@@ -387,13 +569,18 @@ function drawOverlay(svg: SVGSVGElement, editor: Editor, rect: DOMRect): void {
     const y = editor.panY + box.y * editor.zoom;
     const w = box.width * editor.zoom;
     const h = box.height * editor.zoom;
-    parts.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="none" stroke="#3d8bfd" stroke-dasharray="4 3"/>`);
-    const handles = [
-      [x, y], [x + w / 2, y], [x + w, y], [x + w, y + h / 2],
-      [x + w, y + h], [x + w / 2, y + h], [x, y + h], [x, y + h / 2],
-    ];
-    for (const [hx, hy] of handles) parts.push(`<rect x="${hx - 4}" y="${hy - 4}" width="8" height="8" fill="#fff" stroke="#3d8bfd"/>`);
-    parts.push(`<circle cx="${x + w / 2}" cy="${y - 16}" r="5" fill="#3d8bfd"/>`);
+    parts.push(`<rect x="${x}" y="${y}" width="${Math.max(w, 1)}" height="${Math.max(h, 1)}" fill="none" stroke="#3d8bfd" stroke-dasharray="4 3"/>`);
+    if (!editor.editableSelection()) {
+      const handles = [
+        [x, y], [x + w / 2, y], [x + w, y], [x + w, y + h / 2],
+        [x + w, y + h], [x + w / 2, y + h], [x, y + h], [x, y + h / 2],
+      ];
+      for (const [hx, hy] of handles) parts.push(`<rect x="${hx - 4}" y="${hy - 4}" width="8" height="8" fill="#fff" stroke="#3d8bfd"/>`);
+      parts.push(`<circle cx="${x + w / 2}" cy="${y - 16}" r="5" fill="#3d8bfd"/>`);
+    }
+  }
+  for (const line of editor.handleLines()) {
+    parts.push(`<line x1="${editor.panX + line.a.x * editor.zoom}" y1="${editor.panY + line.a.y * editor.zoom}" x2="${editor.panX + line.b.x * editor.zoom}" y2="${editor.panY + line.b.y * editor.zoom}" stroke="#0f766e" stroke-width="1"/>`);
   }
   const marquee = editor.marqueeBox();
   if (marquee) {
@@ -442,4 +629,186 @@ function toColor(c: string): string {
 
 function escapeHtml(s: string): string {
   return s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
+}
+
+function renderObjectRows(objects: IllustrationObject[], editor: Editor, depth: number): string {
+  const bulky = depth === 0 && objects.length > 40;
+  const visible = bulky
+    ? objects.filter((o) => o.hotspot || o.type === "group" || o.type === "text" || editor.selection.has(o.id))
+    : objects;
+  const rows = visible
+    .map((o) => {
+      const num = o.hotspot ? hotspotNumber(o) : "";
+      const label = o.hotspot
+        ? `◎ ${num || o.hotspot.id}`
+        : o.type === "text"
+          ? o.text || o.name
+          : o.name;
+      const row = `<div class="obj-row ${editor.selection.has(o.id) ? "active" : ""}" data-obj-id="${o.id}" style="padding-left:${8 + depth * 12}px">${escapeHtml(label)}</div>`;
+      const kids = o.type === "group" ? renderObjectRows(o.children, editor, depth + 1) : "";
+      return row + kids;
+    })
+    .join("");
+  if (!bulky) return rows;
+  const hidden = objects.length - visible.length;
+  return `${rows}<p class="hint">图层中有 ${objects.length} 个图形。圈选或单击即可编辑对应的线，已选 ${editor.selection.size} 个。${hidden > 0 ? `未列出 ${hidden} 条线。` : ""}</p>`;
+}
+
+function hideMenu(root: HTMLElement): void {
+  root.querySelector("#ctx-menu")?.classList.add("hidden");
+}
+
+function showContextMenu(
+  root: HTMLElement,
+  editor: Editor,
+  x: number,
+  y: number,
+  hit: IllustrationObject | null,
+): void {
+  const menu = root.querySelector<HTMLElement>("#ctx-menu")!;
+  const selected = editor.selectedObjects();
+  const hasSel = selected.length > 0;
+  const hasGroup = selected.some((o) => o.type === "group");
+  const hasHotspot = selected.some((o) => o.hotspot);
+  const canGroup = selected.length >= 2;
+  const items: [string, string, boolean?][] = [
+    ["group", "组合", !canGroup],
+    ["ungroup", "取消组合", !hasGroup],
+    ["regroup", "重新组合"],
+    ["move", "移动...", !hasSel],
+    ["dup", "克隆", !hasSel],
+    ["front", "置于顶层", !hasSel],
+    ["back", "置于底层", !hasSel],
+    ["hotspot", "创建热点", !hasSel],
+    ["hs-number", "修改热点号...", !hasSel],
+    ["hs-remove", "取消热点", !hasHotspot],
+    ["add-point", "添加点", !hasSel],
+    ["to-curve", "转为曲线", !hasSel],
+    ["to-line", "转为直线", !hasSel],
+    ["edit-text", "编辑文字", !hit && !hasSel],
+    ["delete", "删除", !hasSel],
+    ["select-all", "全选"],
+  ];
+  menu.innerHTML = items
+    .map(([cmd, label, disabled]) => `<button data-cmd="${cmd}" ${disabled ? "disabled" : ""}>${label}</button>`)
+    .join("");
+  menu.classList.remove("hidden");
+  menu.style.left = `${Math.min(x, window.innerWidth - 180)}px`;
+  menu.style.top = `${Math.min(y, window.innerHeight - 320)}px`;
+}
+
+function runCommand(root: HTMLElement, editor: Editor, cmd: string): void {
+  hideMenu(root);
+  if (cmd === "group") editor.groupSelection(false);
+  if (cmd === "ungroup") editor.ungroupSelection();
+  if (cmd === "regroup") editor.regroupSelection();
+  if (cmd === "move") openMoveDialog(root, editor);
+  if (cmd === "dup") editor.duplicateSelection();
+  if (cmd === "front") editor.changeOrder("front");
+  if (cmd === "back") editor.changeOrder("back");
+  if (cmd === "hotspot") editor.convertToHotspot();
+  if (cmd === "hs-number") openHotspotDialog(root, editor);
+  if (cmd === "hs-remove") editor.removeHotspot();
+  if (cmd === "add-point" && editor.contextPoint) editor.addPointAt(editor.contextPoint);
+  if (cmd === "to-curve") editor.convertSelectionToCurve(editor.contextPoint ?? undefined);
+  if (cmd === "to-line") editor.convertSelectionToLine(editor.contextPoint ?? undefined);
+  if (cmd === "edit-text") editor.beginTextEdit();
+  if (cmd === "delete") editor.deleteSelection();
+  if (cmd === "select-all") editor.selectAll();
+}
+
+function openMoveDialog(root: HTMLElement, editor: Editor): void {
+  const box = editor.selectionBox();
+  if (!box) {
+    editor.status = "请先选择要移动的对象";
+    editor.notify();
+    return;
+  }
+  const dialog = root.querySelector<HTMLElement>("#move-dialog")!;
+  (dialog.querySelector("[name=x]") as HTMLInputElement).value = box.x.toFixed(2);
+  (dialog.querySelector("[name=y]") as HTMLInputElement).value = (box.y + box.height).toFixed(2);
+  (dialog.querySelector("[name=dx]") as HTMLInputElement).value = "0";
+  (dialog.querySelector("[name=dy]") as HTMLInputElement).value = "0";
+  dialog.classList.remove("hidden");
+}
+
+function applyMoveDialog(root: HTMLElement, editor: Editor): void {
+  const dialog = root.querySelector<HTMLElement>("#move-dialog")!;
+  const dx = Number((dialog.querySelector("[name=dx]") as HTMLInputElement).value) || 0;
+  const dy = Number((dialog.querySelector("[name=dy]") as HTMLInputElement).value) || 0;
+  if (dx || dy) editor.shiftSelection(dx, dy);
+  else {
+    const x = Number((dialog.querySelector("[name=x]") as HTMLInputElement).value);
+    const y = Number((dialog.querySelector("[name=y]") as HTMLInputElement).value);
+    editor.moveSelectionTo(x, y);
+  }
+  dialog.classList.add("hidden");
+}
+
+function openHotspotDialog(root: HTMLElement, editor: Editor): void {
+  const obj = editor.selectedObjects()[0];
+  if (!obj) {
+    editor.status = "请先选择热点";
+    editor.notify();
+    return;
+  }
+  const host = obj.hotspot ? obj : editor.hotspotHost(obj.id) ?? obj;
+  const dialog = root.querySelector<HTMLElement>("#hotspot-dialog")!;
+  (dialog.querySelector("[name=number]") as HTMLInputElement).value = hotspotNumber(host);
+  (dialog.querySelector("[name=id]") as HTMLInputElement).value = host.hotspot?.id ?? "";
+  (dialog.querySelector("[name=name]") as HTMLInputElement).value = host.hotspot?.name ?? "";
+  (dialog.querySelector("[name=tip]") as HTMLInputElement).value = host.hotspot?.screentip ?? "";
+  (dialog.querySelector("[name=link]") as HTMLInputElement).value = host.hotspot?.link ?? "";
+  dialog.classList.remove("hidden");
+  (dialog.querySelector("[name=number]") as HTMLInputElement).focus();
+}
+
+function applyHotspotDialog(root: HTMLElement, editor: Editor): void {
+  const dialog = root.querySelector<HTMLElement>("#hotspot-dialog")!;
+  const number = (dialog.querySelector("[name=number]") as HTMLInputElement).value;
+  const id = (dialog.querySelector("[name=id]") as HTMLInputElement).value;
+  const name = (dialog.querySelector("[name=name]") as HTMLInputElement).value;
+  const tip = (dialog.querySelector("[name=tip]") as HTMLInputElement).value;
+  const link = (dialog.querySelector("[name=link]") as HTMLInputElement).value;
+  const obj = editor.selectedObjects()[0];
+  if (!obj) return;
+  if (!obj.hotspot) editor.convertToHotspot();
+  if (number) editor.applyHotspotNumber(number);
+  const currentId = editor.selectedObjects()[0]?.hotspot?.id;
+  if (id && id !== currentId) editor.applyHotspotId(id);
+  const host = editor.selectedObjects()[0];
+  if (host?.hotspot) {
+    editor.checkpoint();
+    host.hotspot.name = name;
+    host.hotspot.screentip = tip;
+    host.hotspot.link = link;
+    editor.notify();
+  }
+  dialog.classList.add("hidden");
+}
+
+function syncTextEditor(root: HTMLElement, editor: Editor): void {
+  const input = root.querySelector<HTMLInputElement>("#text-editor")!;
+  if (!editor.editingTextId) {
+    input.classList.add("hidden");
+    return;
+  }
+  const found = findInDocument(editor.doc, editor.editingTextId);
+  if (!found || found.object.type !== "text") {
+    input.classList.add("hidden");
+    return;
+  }
+  const wrap = root.querySelector("#stage-wrap")!.getBoundingClientRect();
+  const text = found.object;
+  input.classList.remove("hidden");
+  input.style.left = `${wrap.left + editor.panX + text.x * editor.zoom}px`;
+  input.style.top = `${wrap.top + editor.panY + (text.y - text.fontSize) * editor.zoom}px`;
+  input.style.minWidth = `${Math.max(56, text.fontSize * editor.zoom * Math.max(text.text.length, 2))}px`;
+  if (document.activeElement !== input) {
+    input.value = text.text;
+    queueMicrotask(() => {
+      input.focus();
+      input.select();
+    });
+  }
 }

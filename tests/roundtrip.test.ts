@@ -117,6 +117,100 @@ describe("CGM roundtrip", () => {
     expect(back.layers.some((l) => l.name === "Hidden" && l.visible === false)).toBe(true);
   });
 
+  it("imports real-VDC coordinates and disjoint polylines", async () => {
+    const p = defaultPrecisions();
+    p.vdcType = "real";
+    p.realMode = "float";
+    p.realWhole = 9;
+    p.realFrac = 23;
+    p.vdcRealMode = "float";
+    p.vdcRealWhole = 9;
+    p.vdcRealFrac = 23;
+    p.colourMode = "direct";
+    const w = new ByteWriter();
+    const cmd = (cls: number, id: number, build: (pw: ParamWriter) => void) => {
+      const pw = new ParamWriter(p);
+      build(pw);
+      writeCommand(w, cls, id, pw.toUint8Array());
+    };
+    cmd(0, 1, (pw) => pw.string("real-vdc"));
+    cmd(1, 1, (pw) => pw.integer(3));
+    cmd(1, 3, (pw) => pw.enumerated(1));
+    cmd(1, 5, (pw) => {
+      pw.enumerated(0);
+      pw.integer(9);
+      pw.integer(23);
+    });
+    cmd(0, 3, (pw) => pw.string("pic"));
+    cmd(2, 1, (pw) => {
+      pw.enumerated(1);
+      pw.real(1);
+    });
+    cmd(2, 2, (pw) => pw.enumerated(1));
+    cmd(2, 6, (pw) => {
+      pw.point(0, 0);
+      pw.point(210, 297);
+    });
+    cmd(0, 4, () => undefined);
+    cmd(5, 3, (pw) => pw.vdc(0.3));
+    cmd(5, 4, (pw) => pw.colourDirect(0, 0, 0));
+    cmd(4, 2, (pw) => {
+      pw.point(10, 10);
+      pw.point(40, 10);
+      pw.point(10, 20);
+      pw.point(40, 20);
+    });
+    cmd(0, 5, () => undefined);
+    cmd(0, 2, () => undefined);
+    const doc = await importCgm(w.toUint8Array());
+    expect(doc.width).toBeCloseTo(210, 3);
+    expect(doc.height).toBeCloseTo(297, 3);
+    const lines = doc.layers.flatMap((l) => l.objects).filter((o) => o.type === "polyline");
+    expect(lines.length).toBe(2);
+    expect(lines.every((o) => o.type === "polyline" && o.points.length === 2 && o.stroke.width > 0)).toBe(true);
+  });
+
+  it("keeps restricted-text half alignment for callout numbers", async () => {
+    const p = defaultPrecisions();
+    p.colourMode = "direct";
+    const w = new ByteWriter();
+    const cmd = (cls: number, id: number, build: (pw: ParamWriter) => void) => {
+      const pw = new ParamWriter(p);
+      build(pw);
+      writeCommand(w, cls, id, pw.toUint8Array());
+    };
+    cmd(0, 1, (pw) => pw.string("align"));
+    cmd(1, 1, (pw) => pw.integer(1));
+    cmd(0, 3, (pw) => pw.string("pic"));
+    cmd(2, 2, (pw) => pw.enumerated(1));
+    cmd(2, 6, (pw) => {
+      pw.point(0, 0);
+      pw.point(10000, 8000);
+    });
+    cmd(0, 4, () => undefined);
+    cmd(5, 15, (pw) => pw.vdc(200));
+    cmd(5, 18, (pw) => {
+      pw.enumerated(1);
+      pw.enumerated(3);
+      pw.real(0);
+      pw.real(0);
+    });
+    cmd(4, 5, (pw) => {
+      pw.vdc(100);
+      pw.vdc(200);
+      pw.point(2000, 3000);
+      pw.enumerated(1);
+      pw.string("2");
+    });
+    cmd(0, 5, () => undefined);
+    cmd(0, 2, () => undefined);
+    const doc = await importCgm(w.toUint8Array());
+    const text = doc.layers.flatMap((l) => l.objects).find((o) => o.type === "text");
+    expect(text?.type === "text" ? text.text : "").toBe("2");
+    expect(text?.type === "text" ? text.alignH : "").toBe("left");
+    expect(text?.type === "text" ? text.alignV : "").toBe("half");
+  });
+
   it("imports a simple integer-VDC binary CGM", async () => {
     const p = defaultPrecisions();
     p.colourMode = "direct";

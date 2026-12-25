@@ -428,8 +428,8 @@ export class ParamReader {
 
   private readReal(mode: "float" | "fixed", whole: number, frac: number): number {
     if (mode === "float") {
-      const bits = whole + frac + 1;
-      if (bits <= 32) {
+      // REAL PRECISION (0, 9, 23) is IEEE-754 binary32 in 32 bits; (0, 12, 52) is binary64.
+      if (whole + frac <= 32) {
         const v = new DataView(this.data.buffer, this.data.byteOffset + this.offset, 4).getFloat32(0, false);
         this.offset += 4;
         return v;
@@ -471,8 +471,7 @@ function writeReal(
   frac: number,
 ): void {
   if (mode === "float") {
-    const bits = whole + frac + 1;
-    if (bits <= 32) w.f32(v);
+    if (whole + frac <= 32) w.f32(v);
     else {
       const buf = new ArrayBuffer(8);
       new DataView(buf).setFloat64(0, v, false);

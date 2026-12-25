@@ -11,7 +11,12 @@ npm install
 npm run dev
 ```
 
-Open the local URL Vite prints. Use **Import** for SVG or CGM, and the three export buttons for SVG, CGM, and GIF.
+`npm run dev` starts the Python CGM backend on `127.0.0.1:8765` and the Vite editor. CGM import uses the Python parser when that service is reachable. Use **Import** for SVG or CGM, and the three export buttons for SVG, CGM, and GIF.
+
+```bash
+npm run backend
+npm run test:backend
+```
 
 ```bash
 npm test
@@ -24,14 +29,19 @@ Sample CGM files live in `public/samples/` after `npm run generate-samples`.
 
 - Document model for technical illustration: physical page size, layers, grouped objects, hotspots, solid fill, and hatch as an object property.
 - Canvas editing: select, move, resize, rotate, delete, snap to grid, object points, and object segments.
+- Cortona2D-style editing: drag to move, arrow-key nudge, Shape > Move dialog with position and shift, right-click context menu, group / ungroup / regroup, and hotspot numbers.
+- Frame selection edits the lines inside the circled area. CGM disjoint polylines are imported as separate line objects, so clicking or circling one part of a drawing selects those lines instead of the whole picture.
+- Moving a selection keeps the relative positions of the selected lines. Snap only pulls the whole selection when it is close to a point, segment, or grid.
+- CGM text uses the file’s text alignment. Callout numbers stored with half alignment are drawn centred on the leader line, and character height is treated as cap height.
 - Path and polyline node editing: select a node, drag it, add a point on a segment, and delete a selected point.
+- Line editing uses point handles rather than bounding-box scaling. Shift-click or double-click a segment to add a point. A segment can be converted to a cubic Bezier curve and reshaped with its control handles.
 - Tools: polyline, rectangle, ellipse, arc, bezier/path, text.
-- Layers: show/hide and reorder.
-- Group / ungroup.
-- Hotspots with id, link, and screentip.
+- Layers: show/hide and reorder. The object tree lists group children, matching the C2D Metafile Explorer habit of editing a hotspot’s inner text.
+- Group / ungroup / regroup. Grouping requires two or more objects with the same parent.
+- Hotspots with id, visible item number, link, and screentip. Double-click a hotspot or use 热点号 to change the callout number.
 - SVG import and export that keep layers, hotspots, and hatch metadata when the file uses this editor’s constrained SVG (`data-layer-*`, `data-hotspot-*`, `data-fill="hatch"`).
 - Binary CGM export for the primitives this editor supports, aimed at a WebCGM-oriented subset: geometry, text, fill, hatch, layer APS, and grobject hotspot APS (`linkuri`, `screentip`, `name`).
-- CGM import that reopens files this editor exported, plus a small set of simple binary CGM files (integer VDC, direct colour, rectangle, polyline, polygon, ellipse, text, and the APS this exporter writes). Gzip-compressed CGM is accepted when the browser can inflate it.
+- CGM import that reopens files this editor exported, plus binary CGM with integer or real VDC, disjoint polylines, restricted text, text alignment, and the APS this exporter writes. The preferred importer is the local Python backend in `backend/`. The browser parser remains available if that service is not running. Gzip-compressed CGM is accepted. Large drawings are parsed without rebuilding the canvas on every mouse move.
 - GIF export whose pixel size is physical size × 300. GIF cannot store PPI; the file only contains pixels. Palette quantization uses median cut and no dithering, which suits line art better than photographic dithering.
 
 Default page is 200 mm × 150 mm. A 25.4 mm square therefore exports as a 300 × 300 GIF, not a 96 × 96 CSS-pixel capture.

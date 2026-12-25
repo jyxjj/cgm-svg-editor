@@ -5,7 +5,10 @@
   "type": "module",
   "description": "Browser technical-illustration editor with SVG, CGM, and 300 PPI GIF export",
   "scripts": {
-    "dev": "vite",
+    "dev": "node scripts/dev.mjs",
+    "dev:web": "vite",
+    "backend": "python backend/server.py",
+    "test:backend": "python backend/test_parse.py",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run",

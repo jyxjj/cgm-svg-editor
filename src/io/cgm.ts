@@ -25,6 +25,7 @@ import type {
   Layer,
   PathSeg,
   Point,
+  TextObject,
 } from "../model/types";
 import {
   ByteReader,
@@ -339,6 +340,12 @@ function writeGeometry(
     const pos = map({ x: obj.x, y: obj.y });
     const h = obj.fontSize * unit * VDC_SCALE;
     cmd(5, 15, (pw) => pw.vdc(h));
+    cmd(5, 18, (pw) => {
+      pw.enumerated(obj.alignH === "centre" ? 2 : obj.alignH === "right" ? 3 : 1);
+      pw.enumerated(obj.alignV === "top" ? 1 : obj.alignV === "cap" ? 2 : obj.alignV === "half" ? 3 : obj.alignV === "bottom" ? 5 : 4);
+      pw.real(0);
+      pw.real(0);
+    });
     cmd(5, 14, (pw) => {
       const c = parseHex(obj.fill.kind === "none" ? obj.stroke.color : obj.fill.color);
       pw.colourDirect(c.r, c.g, c.b);
@@ -459,17 +466,26 @@ export async function importCgm(buffer: ArrayBuffer | Uint8Array): Promise<Illus
   let hatchIndex = 1;
   let edgeVisible = true;
   let charHeight = 4;
+  let textAlignH: TextObject["alignH"] = "left";
+  let textAlignV: TextObject["alignV"] = "base";
   let fontIndex = 1;
   const fonts = ["Helvetica"];
   let scaleMm = 1;
   let metric = false;
   let charRotation = 0;
   const hatchDefs = new Map<number, { angle: number; spacing: number; cross: boolean }>();
+  let inFigure = false;
+  let figurePoints: Point[] = [];
 
   const pushObj = (obj: IllustrationObject) => {
-    obj.stroke = createStroke({ color: lineColour, width: lineWidth });
-    if (interior === 1) obj.fill = createFill({ kind: "solid", color: fillColour });
-    else if (interior === 3) {
+    obj.stroke = createStroke({ color: lineColour, width: Math.max(lineWidth, 0.05) });
+    const filledArea =
+      obj.type === "rectangle" ||
+      obj.type === "ellipse" ||
+      (obj.type === "polyline" && obj.closed) ||
+      (obj.type === "path" && obj.segs.some((s) => s.type === "Z"));
+    if (filledArea && interior === 1) obj.fill = createFill({ kind: "solid", color: fillColour });
+    else if (filledArea && interior === 3) {
       obj.fill = createFill({
         kind: "hatch",
         hatch: {
@@ -480,21 +496,24 @@ export async function importCgm(buffer: ArrayBuffer | Uint8Array): Promise<Illus
           color: fillColour,
         },
       });
-    } else obj.fill = createFill({ kind: "none" });
-    if (!edgeVisible && obj.fill.kind !== "none") obj.stroke.width = 0;
+    } else if (obj.type !== "text") obj.fill = createFill({ kind: "none" });
+    if (filledArea && !edgeVisible && obj.fill.kind !== "none") obj.stroke.width = 0;
     const top = stack[stack.length - 1];
     if (top) top.children.push(obj);
     else currentLayer.objects.push(obj);
   };
 
+  let seen = 0;
   while (r.remaining >= 2) {
     const cmd = readCommand(r);
     if (!cmd) break;
+    seen += 1;
+    if (seen % 25 === 0) await Promise.resolve();
     const pr = new ParamReader(cmd.params, p);
     const { cls, id } = cmd;
 
     if (cls === 0 && id === 1) {
-      doc.name = pr.string() || doc.name;
+      doc.name = cleanMetafileName(pr.string()) || doc.name;
     } else if (cls === 1 && id === 1) {
       /* version */
     } else if (cls === 1 && id === 3) {
@@ -566,6 +585,16 @@ export async function importCgm(buffer: ArrayBuffer | Uint8Array): Promise<Illus
       }
     } else if (cls === 0 && id === 4) {
       inBody = true;
+    } else if (cls === 0 && id === 8) {
+      inFigure = true;
+      figurePoints = [];
+    } else if (cls === 0 && id === 9) {
+      if (figurePoints.length >= 2) {
+        const mapper = makeMapper(extent, metric, scaleMm);
+        pushObj(createPolyline(figurePoints.map(mapper), true));
+      }
+      inFigure = false;
+      figurePoints = [];
     } else if (cls === 0 && id === 21) {
       const apsId = pr.string();
       const type = pr.string();
@@ -643,6 +672,9 @@ export async function importCgm(buffer: ArrayBuffer | Uint8Array): Promise<Illus
       charHeight = Math.abs(pr.vdc()) / vdcPerMm(extent, metric, scaleMm);
     } else if (cls === 5 && id === 10) {
       fontIndex = pr.index();
+    } else if (cls === 5 && id === 18) {
+      textAlignH = horizontalAlign(pr.enumerated());
+      textAlignV = verticalAlign(pr.enumerated());
     } else if (cls === 5 && id === 16) {
       const upx = pr.vdc();
       const upy = pr.vdc();
@@ -655,11 +687,15 @@ export async function importCgm(buffer: ArrayBuffer | Uint8Array): Promise<Illus
       const map = makeMapper(extent, metric, scaleMm);
       if (id === 1 || id === 7) {
         const pts: Point[] = [];
-        while (pr.remaining >= vdcBytes(p)) {
-          const pt = pr.point();
-          pts.push(map(pt));
+        while (pr.remaining >= vdcBytes(p)) pts.push(pr.point());
+        if (inFigure) figurePoints.push(...pts);
+        else if (pts.length >= 2) pushObj(createPolyline(pts.map(map), id === 7));
+      } else if (id === 2) {
+        while (pr.remaining >= vdcBytes(p) * 2) {
+          const a = map(pr.point());
+          const b = map(pr.point());
+          pushObj(createPolyline([a, b]));
         }
-        if (pts.length >= 2) pushObj(createPolyline(pts, id === 7));
       } else if (id === 11) {
         const a = map(pr.point());
         const b = map(pr.point());
@@ -725,7 +761,11 @@ export async function importCgm(buffer: ArrayBuffer | Uint8Array): Promise<Illus
           }
         }
         if (segs.length) pushObj(createPath(segs));
-      } else if (id === 4) {
+      } else if (id === 4 || id === 5) {
+        if (id === 5) {
+          pr.vdc();
+          pr.vdc();
+        }
         const pos = map(pr.point());
         pr.enumerated();
         const text = pr.string();
@@ -734,6 +774,8 @@ export async function importCgm(buffer: ArrayBuffer | Uint8Array): Promise<Illus
         t.fontFamily = fonts[Math.max(0, fontIndex - 1)] || "Helvetica";
         t.fill = createFill({ kind: "solid", color: textColour });
         t.rotation = charRotation;
+        t.alignH = textAlignH;
+        t.alignV = textAlignV;
         pushObj(t);
       }
     } else if (cls === 0 && id === 5) {
@@ -761,7 +803,7 @@ export async function importCgm(buffer: ArrayBuffer | Uint8Array): Promise<Illus
 
 function vdcBytes(p: CgmPrecisions): number {
   if (p.vdcType === "integer") return (p.vdcInteger === 32 ? 4 : 2) * 2;
-  const bits = p.vdcRealWhole + p.vdcRealFrac + (p.vdcRealMode === "float" ? 1 : 0);
+  const bits = p.vdcRealMode === "float" ? p.vdcRealWhole + p.vdcRealFrac : p.vdcRealWhole + p.vdcRealFrac;
   return (bits <= 32 ? 4 : 8) * 2;
 }
 
@@ -811,6 +853,24 @@ function isStraightCubic(p0: Point, p1: Point, p2: Point, p3: Point): boolean {
   const d1 = Math.hypot(p1.x - p0.x, p1.y - p0.y);
   const d2 = Math.hypot(p2.x - p3.x, p2.y - p3.y);
   return d1 < 0.05 && d2 < 0.05;
+}
+
+function horizontalAlign(code: number): TextObject["alignH"] {
+  if (code === 2) return "centre";
+  if (code === 3) return "right";
+  return "left";
+}
+
+function verticalAlign(code: number): TextObject["alignV"] {
+  if (code === 1) return "top";
+  if (code === 2) return "cap";
+  if (code === 3) return "half";
+  if (code === 5) return "bottom";
+  return "base";
+}
+
+function cleanMetafileName(name: string): string {
+  return name.replace(/^\u001b%/g, "").replace(/^\/I/, "").replace(/^%/g, "").trim();
 }
 
 function hatchAngle(index: number): number {

@@ -13,8 +13,9 @@ import type {
   StrokeStyle,
   TextObject,
 } from "./types";
+import { cloneObject, walkObjects } from "./geometry";
 import { DEFAULT_FILL, DEFAULT_STROKE } from "./types";
-import { findObject, walkObjects } from "./geometry";
+import { findObject } from "./geometry";
 
 export function createStroke(partial?: Partial<StrokeStyle>): StrokeStyle {
   return { ...DEFAULT_STROKE, ...partial, dash: partial?.dash ? [...partial.dash] : [...DEFAULT_STROKE.dash] };
@@ -96,6 +97,8 @@ export function createText(x: number, y: number, text: string): TextObject {
     text,
     fontFamily: "Helvetica, Arial, sans-serif",
     fontSize: 4,
+    alignH: "left",
+    alignV: "base",
     fill: createFill({ kind: "solid", color: "#1a1a1a" }),
     stroke: createStroke({ width: 0, color: "#1a1a1a" }),
   };
@@ -180,4 +183,132 @@ export function topLevelSelection(
     if (objects.length) result.push({ layer, objects });
   }
   return result;
+}
+
+export interface ObjectLocation {
+  layer: Layer;
+  list: IllustrationObject[];
+  index: number;
+  object: IllustrationObject;
+  parent: GroupObject | null;
+}
+
+export function locateObject(doc: IllustrationDocument, id: string): ObjectLocation | null {
+  for (const layer of doc.layers) {
+    const found = locateInList(layer, layer.objects, id, null);
+    if (found) return found;
+  }
+  return null;
+}
+
+function locateInList(
+  layer: Layer,
+  list: IllustrationObject[],
+  id: string,
+  parent: GroupObject | null,
+): ObjectLocation | null {
+  for (let i = 0; i < list.length; i++) {
+    const object = list[i];
+    if (object.id === id) return { layer, list, index: i, object, parent };
+    if (object.type === "group") {
+      const nested = locateInList(layer, object.children, id, object);
+      if (nested) return nested;
+    }
+  }
+  return null;
+}
+
+export function siblingSelection(
+  doc: IllustrationDocument,
+  ids: Set<string>,
+): { layer: Layer; list: IllustrationObject[]; objects: IllustrationObject[]; parent: GroupObject | null } | null {
+  const located = [...ids]
+    .map((id) => locateObject(doc, id))
+    .filter((item): item is ObjectLocation => !!item);
+  if (!located.length) return null;
+  const list = located[0].list;
+  if (located.some((item) => item.list !== list)) return null;
+  const objects = list.filter((obj) => ids.has(obj.id));
+  return { layer: located[0].layer, list, objects, parent: located[0].parent };
+}
+
+export function listHotspots(doc: IllustrationDocument): IllustrationObject[] {
+  return allObjects(doc).filter((obj) => obj.hotspot);
+}
+
+const HOTSPOT_NUMBER = /^[0-9]+[A-Za-z]?$/;
+
+export function findHotspotLabel(obj: IllustrationObject): TextObject | null {
+  const texts: TextObject[] = [];
+  const visit = (node: IllustrationObject) => {
+    if (node.type === "text") texts.push(node);
+    if (node.type === "group") node.children.forEach(visit);
+  };
+  visit(obj);
+  return texts.find((t) => HOTSPOT_NUMBER.test(t.text.trim())) ?? texts[0] ?? null;
+}
+
+export function hotspotNumber(obj: IllustrationObject): string {
+  const label = findHotspotLabel(obj);
+  if (label) return label.text;
+  if (obj.hotspot?.name && HOTSPOT_NUMBER.test(obj.hotspot.name.trim())) return obj.hotspot.name;
+  return "";
+}
+
+export function setHotspotNumber(obj: IllustrationObject, value: string): boolean {
+  const next = value.trim();
+  if (!next) return false;
+  const label = findHotspotLabel(obj);
+  if (label) {
+    label.text = next;
+    label.name = next;
+  } else if (obj.type === "text") {
+    obj.text = next;
+    obj.name = next;
+  } else {
+    return false;
+  }
+  if (obj.hotspot) {
+    if (!obj.hotspot.name || HOTSPOT_NUMBER.test(obj.hotspot.name.trim())) obj.hotspot.name = next;
+    if (!obj.hotspot.screentip || HOTSPOT_NUMBER.test(obj.hotspot.screentip.trim())) obj.hotspot.screentip = next;
+  }
+  return true;
+}
+
+export function nextHotspotNumber(doc: IllustrationDocument): string {
+  let max = 0;
+  for (const obj of listHotspots(doc)) {
+    const n = Number.parseInt(hotspotNumber(obj), 10);
+    if (Number.isFinite(n)) max = Math.max(max, n);
+  }
+  return String(max + 1);
+}
+
+export function nextHotspotId(doc: IllustrationDocument): string {
+  const used = new Set(listHotspots(doc).map((obj) => obj.hotspot!.id));
+  let i = 1;
+  while (used.has(`AUTOID_${String(i).padStart(3, "0")}`)) i += 1;
+  return `AUTOID_${String(i).padStart(3, "0")}`;
+}
+
+export function reidentify(obj: IllustrationObject): IllustrationObject {
+  const copy = cloneObject(obj);
+  const visit = (node: IllustrationObject) => {
+    node.id = uid(node.type);
+    if (node.hotspot) node.hotspot = { ...node.hotspot, id: uid("hs") };
+    if (node.type === "group") node.children.forEach(visit);
+  };
+  visit(copy);
+  return copy;
+}
+
+export function attachHotspot(obj: IllustrationObject, id: string, number: string): void {
+  obj.hotspot = {
+    id,
+    link: obj.hotspot?.link ?? "",
+    screentip: number,
+    name: number,
+  };
+  obj.name = obj.type === "group" ? "热点" : obj.name;
+  setHotspotNumber(obj, number);
 }

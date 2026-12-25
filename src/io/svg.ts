@@ -27,13 +27,14 @@ const TECH = "https://illustration.local/tech-svg";
 export function exportSvg(doc: IllustrationDocument): string {
   const unit = doc.unit;
   const hatchDefs = collectHatches(doc);
+  const styles = new StyleTable();
   const defs = hatchDefs
     .map(
       (h) =>
-        `<pattern id="${h.id}" patternUnits="userSpaceOnUse" width="${h.spacing}" height="${h.spacing}" patternTransform="rotate(${h.angle})">` +
-        `<path d="M 0 0 L 0 ${h.spacing}" stroke="${esc(h.color)}" stroke-width="${Math.max(0.08, h.spacing * 0.08)}" fill="none"/>` +
+        `<pattern id="${h.id}" patternUnits="userSpaceOnUse" width="${fmt(h.spacing)}" height="${fmt(h.spacing)}" patternTransform="rotate(${fmt(h.angle)})">` +
+        `<path d="M 0 0 L 0 ${fmt(h.spacing)}" stroke="${esc(h.color)}" stroke-width="${fmt(Math.max(0.08, h.spacing * 0.08))}" fill="none"/>` +
         (h.cross
-          ? `<path d="M 0 0 L ${h.spacing} 0" stroke="${esc(h.color)}" stroke-width="${Math.max(0.08, h.spacing * 0.08)}" fill="none"/>`
+          ? `<path d="M 0 0 L ${fmt(h.spacing)} 0" stroke="${esc(h.color)}" stroke-width="${fmt(Math.max(0.08, h.spacing * 0.08))}" fill="none"/>`
           : "") +
         `</pattern>`,
     )
@@ -42,7 +43,7 @@ export function exportSvg(doc: IllustrationDocument): string {
   const layers = doc.layers
     .map((layer) => {
       const vis = layer.visible ? "inline" : "none";
-      const body = layer.objects.map((o) => objectToSvg(o, hatchDefs)).join("");
+      const body = layer.objects.map((o) => objectToSvg(o, hatchDefs, styles)).join("");
       return `<g id="${esc(layer.id)}" data-layer="true" data-layer-name="${esc(layer.name)}" data-layer-visible="${layer.visible}" display="${vis}">${body}</g>`;
     })
     .join("");
@@ -50,14 +51,32 @@ export function exportSvg(doc: IllustrationDocument): string {
   return (
     `<?xml version="1.0" encoding="UTF-8"?>\n` +
     `<svg xmlns="${NS}" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:tech="${TECH}" ` +
-    `width="${doc.width}${unit}" height="${doc.height}${unit}" viewBox="0 0 ${doc.width} ${doc.height}" ` +
+    `width="${fmt(doc.width)}${unit}" height="${fmt(doc.height)}${unit}" viewBox="0 0 ${fmt(doc.width)} ${fmt(doc.height)}" ` +
     `data-tech-illustration="1" data-unit="${unit}" data-name="${esc(doc.name)}">` +
     `<title>${esc(doc.name)}</title>` +
     `<rect width="100%" height="100%" fill="${esc(doc.background)}" data-background="true"/>` +
-    `<defs>${defs}</defs>` +
+    `<defs>${styles.toCss()}${defs}</defs>` +
     layers +
     `</svg>\n`
   );
+}
+
+class StyleTable {
+  private readonly ids = new Map<string, string>();
+
+  className(css: string): string {
+    const existing = this.ids.get(css);
+    if (existing) return existing;
+    const id = `s${this.ids.size}`;
+    this.ids.set(css, id);
+    return id;
+  }
+
+  toCss(): string {
+    if (!this.ids.size) return "";
+    const rules = [...this.ids.entries()].map(([css, id]) => `.${id}{${css}}`).join("");
+    return `<style>${rules}</style>`;
+  }
 }
 
 interface HatchDef extends HatchStyle {
@@ -81,58 +100,72 @@ function hatchKey(h: HatchStyle): string {
   return `${h.index}|${h.angle}|${h.spacing}|${h.cross}|${h.color}`;
 }
 
-function objectToSvg(obj: IllustrationObject, hatches: HatchDef[]): string {
-  const style = styleAttrs(obj, hatches);
+function objectToSvg(obj: IllustrationObject, hatches: HatchDef[], styles: StyleTable): string {
+  const style = styleAttrs(obj, hatches, styles);
   const rot =
     obj.rotation && obj.type !== "polyline" && obj.type !== "path" && obj.type !== "group"
-      ? ` transform="rotate(${obj.rotation} ${centerX(obj)} ${centerY(obj)})"`
+      ? ` transform="rotate(${fmt(obj.rotation)} ${fmt(centerX(obj))} ${fmt(centerY(obj))})"`
       : "";
   const hs = obj.hotspot
     ? ` data-hotspot="true" data-hotspot-id="${esc(obj.hotspot.id)}" data-link="${esc(obj.hotspot.link)}" data-screentip="${esc(obj.hotspot.screentip)}" data-hotspot-name="${esc(obj.hotspot.name)}"`
     : "";
-  const common = `id="${esc(obj.id)}" data-name="${esc(obj.name)}" data-type="${obj.type}"${rot}${style}${hs}`;
+  const common = `id="${esc(obj.id)}"${rot}${style}${hs}`;
   let inner = "";
   switch (obj.type) {
     case "polyline": {
-      const pts = obj.points.map((p) => `${p.x},${p.y}`).join(" ");
+      const pts = obj.points.map((p) => `${fmt(p.x)},${fmt(p.y)}`).join(" ");
       inner = obj.closed
         ? `<polygon ${common} points="${pts}"/>`
         : `<polyline ${common} points="${pts}"/>`;
       break;
     }
     case "rectangle":
-      inner = `<rect ${common} x="${obj.x}" y="${obj.y}" width="${obj.width}" height="${obj.height}"/>`;
+      inner = `<rect ${common} x="${fmt(obj.x)}" y="${fmt(obj.y)}" width="${fmt(obj.width)}" height="${fmt(obj.height)}"/>`;
       break;
     case "ellipse":
-      inner = `<ellipse ${common} cx="${obj.cx}" cy="${obj.cy}" rx="${obj.rx}" ry="${obj.ry}"/>`;
+      inner = `<ellipse ${common} cx="${fmt(obj.cx)}" cy="${fmt(obj.cy)}" rx="${fmt(obj.rx)}" ry="${fmt(obj.ry)}"/>`;
       break;
     case "arc":
-      inner = `<path ${common} d="${arcPath(obj)}" data-arc="true" data-cx="${obj.cx}" data-cy="${obj.cy}" data-rx="${obj.rx}" data-ry="${obj.ry}" data-start="${obj.startAngle}" data-end="${obj.endAngle}"/>`;
+      inner = `<path ${common} d="${roundPath(arcPath(obj))}" data-arc="true" data-cx="${fmt(obj.cx)}" data-cy="${fmt(obj.cy)}" data-rx="${fmt(obj.rx)}" data-ry="${fmt(obj.ry)}" data-start="${fmt(obj.startAngle)}" data-end="${fmt(obj.endAngle)}"/>`;
       break;
     case "path":
-      inner = `<path ${common} d="${pathToD(obj.segs)}"/>`;
+      inner = `<path ${common} d="${roundPath(pathToD(obj.segs))}"/>`;
       break;
     case "text":
-      inner = `<text ${common} x="${obj.x}" y="${obj.y}" font-family="${esc(obj.fontFamily)}" font-size="${obj.fontSize}">${esc(obj.text)}</text>`;
+      inner =
+        `<text ${common} x="${fmt(obj.x)}" y="${fmt(obj.y)}" font-family="${esc(obj.fontFamily)}" font-size="${fmt(svgFontSize(obj.fontSize))}" ` +
+        `data-cap-height="${fmt(obj.fontSize)}" text-anchor="${textAnchor(obj.alignH)}" dominant-baseline="${dominantBaseline(obj.alignV)}" ` +
+        `data-align-h="${obj.alignH || "left"}" data-align-v="${obj.alignV || "base"}">${esc(obj.text)}</text>`;
       break;
     case "group":
-      inner = `<g ${common}>${obj.children.map((c) => objectToSvg(c, hatches)).join("")}</g>`;
+      inner = `<g ${common}>${obj.children.map((c) => objectToSvg(c, hatches, styles)).join("")}</g>`;
       break;
   }
-  if (obj.hotspot?.screentip) {
-    return `<g>${`<title>${esc(obj.hotspot.screentip)}</title>`}${inner}</g>`;
+  if (obj.hotspot) {
+    const tip = obj.hotspot.screentip ? `<title>${esc(obj.hotspot.screentip)}</title>` : "";
+    const href = obj.hotspot.link ? ` href="${esc(obj.hotspot.link)}"` : "";
+    return `<a${href} data-hotspot-id="${esc(obj.hotspot.id)}">${tip}${inner}</a>`;
   }
   return inner;
 }
 
-function styleAttrs(obj: IllustrationObject, hatches: HatchDef[]): string {
-  const fill = fillValue(obj.fill, hatches);
-  const dash = obj.stroke.dash.length ? ` stroke-dasharray="${obj.stroke.dash.join(" ")}"` : "";
+function styleAttrs(obj: IllustrationObject, hatches: HatchDef[], styles: StyleTable): string {
   const hatch =
     obj.fill.kind === "hatch"
-      ? ` data-fill="hatch" data-hatch-index="${obj.fill.hatch.index}" data-hatch-angle="${obj.fill.hatch.angle}" data-hatch-spacing="${obj.fill.hatch.spacing}" data-hatch-cross="${obj.fill.hatch.cross}" data-hatch-color="${esc(obj.fill.hatch.color)}"`
-      : ` data-fill="${obj.fill.kind}"`;
-  return ` fill="${fill}" stroke="${esc(obj.stroke.color)}" stroke-width="${obj.stroke.width}"${dash}${hatch}`;
+      ? ` data-fill="hatch" data-hatch-index="${obj.fill.hatch.index}" data-hatch-angle="${fmt(obj.fill.hatch.angle)}" data-hatch-spacing="${fmt(obj.fill.hatch.spacing)}" data-hatch-cross="${obj.fill.hatch.cross}" data-hatch-color="${esc(obj.fill.hatch.color)}"`
+      : obj.fill.kind === "none"
+        ? ""
+        : ` data-fill="${obj.fill.kind}"`;
+  if (obj.type === "text") {
+    const css = `fill:${obj.fill.kind === "none" ? obj.stroke.color : obj.fill.color};stroke:none`;
+    return ` class="${styles.className(css)}"${hatch}`;
+  }
+  const fill = fillValue(obj.fill, hatches);
+  const stroke = obj.stroke.width > 0 ? obj.stroke.color : "none";
+  const width = obj.stroke.width > 0 ? obj.stroke.width : 0;
+  const dash = obj.stroke.dash.length ? `;stroke-dasharray:${obj.stroke.dash.map(fmt).join(" ")}` : "";
+  const css = `fill:${fill};stroke:${stroke};stroke-width:${fmt(width)}${dash}`;
+  return ` class="${styles.className(css)}"${hatch}`;
 }
 
 function fillValue(fill: FillStyle, hatches: HatchDef[]): string {
@@ -194,6 +227,7 @@ export function importSvg(svgText: string): IllustrationDocument {
     doc.width = vb[2];
     doc.height = vb[3];
   }
+  rememberStyles(svg);
   const bg = svg.querySelector("[data-background]");
   if (bg?.getAttribute("fill")) doc.background = bg.getAttribute("fill") || doc.background;
 
@@ -253,14 +287,14 @@ function readElement(el: Element): IllustrationObject | null {
   if (tag === "a") {
     const kids = readChildren(el);
     if (!kids.length) return null;
-    const group = kids.length === 1 && kids[0].type === "group" ? (kids[0] as ReturnType<typeof createGroup>) : createGroup(kids, true);
-    group.hotspot = {
-      id: el.getAttribute("data-hotspot-id") || group.hotspot?.id || el.getAttribute("id") || "hotspot",
-      link: el.getAttribute("href") || el.getAttribute("xlink:href") || "",
-      screentip: el.getAttribute("data-screentip") || "",
-      name: el.getAttribute("data-hotspot-name") || "",
+    const host = kids.length === 1 ? kids[0] : createGroup(kids, true);
+    host.hotspot = {
+      id: el.getAttribute("data-hotspot-id") || host.hotspot?.id || el.getAttribute("id") || "hotspot",
+      link: el.getAttribute("href") || el.getAttribute("xlink:href") || host.hotspot?.link || "",
+      screentip: el.getAttribute("data-screentip") || host.hotspot?.screentip || el.querySelector("title")?.textContent || "",
+      name: el.getAttribute("data-hotspot-name") || host.hotspot?.name || "",
     };
-    return group;
+    return host;
   }
   if (tag === "g") {
     const hotspot = el.getAttribute("data-hotspot") === "true" || el.hasAttribute("data-hotspot-id");
@@ -309,7 +343,14 @@ function readElement(el: Element): IllustrationObject | null {
   } else if (tag === "text") {
     obj = createText(num(el, "x"), num(el, "y"), el.textContent || "");
     (obj as ReturnType<typeof createText>).fontFamily = el.getAttribute("font-family") || "Helvetica, Arial, sans-serif";
-    (obj as ReturnType<typeof createText>).fontSize = num(el, "font-size") || 4;
+    const cap = el.getAttribute("data-cap-height");
+    (obj as ReturnType<typeof createText>).fontSize = cap ? Number(cap) || 4 : num(el, "font-size") || 4;
+    const alignH = el.getAttribute("data-align-h");
+    const alignV = el.getAttribute("data-align-v");
+    if (alignH === "centre" || alignH === "right" || alignH === "left") (obj as ReturnType<typeof createText>).alignH = alignH;
+    if (alignV === "top" || alignV === "cap" || alignV === "half" || alignV === "base" || alignV === "bottom") {
+      (obj as ReturnType<typeof createText>).alignV = alignV;
+    }
   }
   if (!obj) return null;
   obj.id = el.getAttribute("id") || obj.id;
@@ -334,13 +375,14 @@ function readHotspot(el: Element): Hotspot {
 }
 
 function applyStyle(obj: IllustrationObject, el: Element): void {
-  const stroke = el.getAttribute("stroke");
-  const sw = el.getAttribute("stroke-width");
-  const fill = el.getAttribute("fill");
+  const css = classStyle(el);
+  const stroke = el.getAttribute("stroke") || css.stroke || null;
+  const sw = el.getAttribute("stroke-width") || css.strokeWidth || null;
+  const fill = el.getAttribute("fill") || css.fill || null;
   obj.stroke = createStroke({
     color: stroke && stroke !== "none" ? stroke : obj.stroke.color,
     width: sw ? Number(sw) : obj.stroke.width,
-    dash: (el.getAttribute("stroke-dasharray") || "")
+    dash: (el.getAttribute("stroke-dasharray") || css.dash || "")
       .split(/[\s,]+/)
       .map(Number)
       .filter((n) => Number.isFinite(n) && n > 0),
@@ -364,6 +406,55 @@ function applyStyle(obj: IllustrationObject, el: Element): void {
   } else if (fill === "none" || fillKind === "none") {
     obj.fill = createFill({ kind: "none" });
   }
+}
+
+const classStyles = new Map<string, { fill?: string; stroke?: string; strokeWidth?: string; dash?: string }>();
+
+function rememberStyles(svg: Element): void {
+  classStyles.clear();
+  for (const style of [...svg.querySelectorAll("style")]) {
+    const css = style.textContent || "";
+    for (const rule of css.matchAll(/\.([A-Za-z0-9_-]+)\{([^}]+)\}/g)) {
+      const body = rule[2];
+      classStyles.set(rule[1], {
+        fill: /(?:^|;)fill:([^;]+)/.exec(body)?.[1],
+        stroke: /(?:^|;)stroke:([^;]+)/.exec(body)?.[1],
+        strokeWidth: /(?:^|;)stroke-width:([^;]+)/.exec(body)?.[1],
+        dash: /(?:^|;)stroke-dasharray:([^;]+)/.exec(body)?.[1],
+      });
+    }
+  }
+}
+
+function classStyle(el: Element): { fill?: string; stroke?: string; strokeWidth?: string; dash?: string } {
+  const name = el.getAttribute("class")?.trim().split(/\s+/)[0];
+  return (name && classStyles.get(name)) || {};
+}
+
+function fmt(n: number): string {
+  if (!Number.isFinite(n)) return "0";
+  return String(Math.round(n * 1000) / 1000);
+}
+
+function roundPath(d: string): string {
+  return d.replace(/-?\d*\.?\d+(?:e[-+]?\d+)?/gi, (raw) => fmt(Number(raw)));
+}
+
+function svgFontSize(capHeight: number): number {
+  return Math.max(0.1, capHeight / 0.72);
+}
+
+function textAnchor(align: "left" | "centre" | "right" | undefined): string {
+  if (align === "centre") return "middle";
+  if (align === "right") return "end";
+  return "start";
+}
+
+function dominantBaseline(align: "top" | "cap" | "half" | "base" | "bottom" | undefined): string {
+  if (align === "half") return "middle";
+  if (align === "top" || align === "cap") return "hanging";
+  if (align === "bottom") return "text-after-edge";
+  return "alphabetic";
 }
 
 function parsePoints(raw: string): { x: number; y: number }[] {

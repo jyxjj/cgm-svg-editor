@@ -65,6 +65,17 @@ export function inflate(b: BBox, m: number): BBox {
   return { x: b.x - m, y: b.y - m, width: b.width + 2 * m, height: b.height + 2 * m };
 }
 
+export function boxesIntersect(a: BBox, b: BBox): boolean {
+  return a.x <= b.x + b.width && a.x + a.width >= b.x && a.y <= b.y + b.height && a.y + a.height >= b.y;
+}
+
+export function objectIntersectsBox(obj: IllustrationObject, box: BBox): boolean {
+  if (!obj.visible) return false;
+  if (!boxesIntersect(objectBBox(obj), box)) return false;
+  if (obj.type === "group") return obj.children.some((child) => objectIntersectsBox(child, box));
+  return true;
+}
+
 export function bboxCenter(b: BBox): Point {
   return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
 }
@@ -106,7 +117,16 @@ export function objectBBox(obj: IllustrationObject): BBox {
     case "text": {
       const w = Math.max(obj.fontSize * 0.55 * obj.text.length, obj.fontSize);
       const h = obj.fontSize * 1.2;
-      return rotatedBBox({ x: obj.x, y: obj.y - obj.fontSize, width: w, height: h }, obj);
+      const x = obj.alignH === "centre" ? obj.x - w / 2 : obj.alignH === "right" ? obj.x - w : obj.x;
+      const y =
+        obj.alignV === "half"
+          ? obj.y - h / 2
+          : obj.alignV === "top" || obj.alignV === "cap"
+            ? obj.y
+            : obj.alignV === "bottom"
+              ? obj.y - h
+              : obj.y - obj.fontSize;
+      return rotatedBBox({ x, y, width: w, height: h }, obj);
     }
     case "group": {
       if (!obj.children.length) return { x: 0, y: 0, width: 0, height: 0 };
@@ -362,7 +382,7 @@ export function collectSnapSegments(obj: IllustrationObject): Segment[] {
       return pairs(pts);
     }
     case "path":
-      return pairs(flattenPath(obj.segs));
+      return pathSubpaths(obj.segs).flatMap(pairs);
     case "text":
       return [];
     case "group":
@@ -475,12 +495,52 @@ function hitArc(obj: ArcObject, p: Point, tol: number): boolean {
 }
 
 function hitPath(obj: PathObject, p: Point, tol: number): boolean {
-  const pts = flattenPath(obj.segs);
-  if (pointInPolygon(p, pts)) return true;
-  for (let i = 1; i < pts.length; i++) {
-    if (distToSegment(p, pts[i - 1], pts[i]) <= tol + obj.stroke.width) return true;
+  for (const pts of pathSubpaths(obj.segs)) {
+    const closed = pts.length > 2 && dist(pts[0], pts[pts.length - 1]) <= 0.05;
+    if (closed && obj.fill.kind !== "none" && pointInPolygon(p, pts)) return true;
+    for (let i = 1; i < pts.length; i++) {
+      if (distToSegment(p, pts[i - 1], pts[i]) <= tol + obj.stroke.width) return true;
+    }
   }
   return false;
+}
+
+function pathSubpaths(segs: PathSeg[]): Point[][] {
+  const paths: Point[][] = [];
+  let current: Point[] = [];
+  let cx = 0;
+  let cy = 0;
+  const pushCurrent = () => {
+    if (current.length) paths.push(current);
+    current = [];
+  };
+  for (const s of segs) {
+    if (s.type === "M" && s.x != null && s.y != null) {
+      pushCurrent();
+      cx = s.x;
+      cy = s.y;
+      current.push({ x: cx, y: cy });
+    } else if (s.type === "L" && s.x != null && s.y != null) {
+      cx = s.x;
+      cy = s.y;
+      current.push({ x: cx, y: cy });
+    } else if (s.type === "C" && s.x != null && s.y != null) {
+      const x1 = s.x1 ?? cx;
+      const y1 = s.y1 ?? cy;
+      const x2 = s.x2 ?? s.x;
+      const y2 = s.y2 ?? s.y;
+      for (let i = 1; i <= 12; i++) {
+        const t = i / 12;
+        current.push(cubic(cx, cy, x1, y1, x2, y2, s.x, s.y, t));
+      }
+      cx = s.x;
+      cy = s.y;
+    } else if (s.type === "Z" && current.length) {
+      current.push({ ...current[0] });
+    }
+  }
+  pushCurrent();
+  return paths;
 }
 
 export function flattenPath(segs: PathSeg[]): Point[] {
