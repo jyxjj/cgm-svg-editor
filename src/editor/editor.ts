@@ -15,7 +15,9 @@ import {
 import {
   bboxCenter,
   collectSnapPoints,
+  collectSnapSegments,
   hitTest,
+  nearestSegmentSnap,
   nearestSnap,
   objectBBox,
   objectCenter,
@@ -25,7 +27,17 @@ import {
   translateObject,
   unionBBox,
   type BBox,
+  type Segment,
 } from "../model/geometry";
+import {
+  addNodeOnSegment,
+  deleteNode,
+  hitNode,
+  isNodeEditable,
+  listNodes,
+  moveNode,
+  type NodeRef,
+} from "../model/nodes";
 import type {
   IllustrationDocument,
   IllustrationObject,
@@ -48,15 +60,17 @@ export class Editor {
   status = "Ready";
   draft: IllustrationObject | null = null;
   hover: Point | null = null;
+  selectedNode: NodeRef | null = null;
   private undoStack: IllustrationDocument[] = [];
   private redoStack: IllustrationDocument[] = [];
   private drag: null | {
-    kind: "move" | "resize" | "rotate" | "pan" | "create" | "marquee";
+    kind: "move" | "resize" | "rotate" | "pan" | "create" | "marquee" | "node";
     start: Point;
     last: Point;
     handle?: Handle;
     originBox?: BBox;
     snapshot?: IllustrationDocument;
+    node?: NodeRef;
   } = null;
   private polyPoints: Point[] = [];
   private pathSegs: PathSeg[] = [];
@@ -79,6 +93,7 @@ export class Editor {
   setDoc(doc: IllustrationDocument): void {
     this.doc = doc;
     this.selection.clear();
+    this.selectedNode = null;
     this.activeLayerId = doc.layers[0]?.id ?? "";
     this.undoStack = [];
     this.redoStack = [];
@@ -153,16 +168,32 @@ export class Editor {
   applySnap(p: Point, ignoreSelection = false): Point {
     if (!this.snap) return p;
     const candidates: Point[] = [];
+    const segments: Segment[] = [];
     for (const layer of this.doc.layers) {
       if (!layer.visible) continue;
       for (const obj of layer.objects) {
         if (ignoreSelection && this.selection.has(obj.id)) continue;
         candidates.push(...collectSnapPoints(obj));
+        segments.push(...collectSnapSegments(obj));
       }
     }
-    const hit = nearestSnap(p, candidates, 6 / this.zoom);
-    if (hit) return hit;
+    const radius = 6 / this.zoom;
+    const pointHit = nearestSnap(p, candidates, radius);
+    if (pointHit) return pointHit;
+    const segmentHit = nearestSegmentSnap(p, segments, radius);
+    if (segmentHit) return segmentHit;
     return snapPoint(p, this.grid);
+  }
+
+  editableSelection(): IllustrationObject | null {
+    if (this.selection.size !== 1) return null;
+    const obj = this.selectedObjects()[0];
+    return obj && isNodeEditable(obj) ? obj : null;
+  }
+
+  nodePoints() {
+    const obj = this.editableSelection();
+    return obj ? listNodes(obj) : [];
   }
 
   pointerDown(p: Point, ev: { shiftKey: boolean; button: number; space: boolean }): void {
@@ -172,8 +203,20 @@ export class Editor {
     }
     const docP = p;
     if (this.tool === "select") {
+      const editable = this.editableSelection();
+      if (editable) {
+        const node = hitNode(editable, docP, 8 / this.zoom);
+        if (node) {
+          this.selectedNode = node;
+          this.checkpoint();
+          this.drag = { kind: "node", start: docP, last: docP, node, snapshot: cloneDocument(this.doc) };
+          this.status = "Drag node — snaps to points and segments";
+          this.notify();
+          return;
+        }
+      }
       const box = this.selectionBox();
-      if (box) {
+      if (box && !editable) {
         const handle = hitHandle(box, docP, 8 / this.zoom);
         if (handle) {
           this.checkpoint();
@@ -196,12 +239,16 @@ export class Editor {
         } else if (!this.selection.has(hit.id)) {
           this.selection = new Set([hit.id]);
         }
+        this.selectedNode = null;
         this.checkpoint();
         this.drag = { kind: "move", start: docP, last: docP, snapshot: cloneDocument(this.doc) };
         this.notify();
         return;
       }
-      if (!ev.shiftKey) this.selection.clear();
+      if (!ev.shiftKey) {
+        this.selection.clear();
+        this.selectedNode = null;
+      }
       this.drag = { kind: "marquee", start: docP, last: docP };
       this.notify();
       return;
@@ -265,6 +312,15 @@ export class Editor {
       this.notify();
       return;
     }
+    if (this.drag.kind === "node" && this.drag.node) {
+      const obj = this.editableSelection();
+      if (obj) {
+        moveNode(obj, this.drag.node, this.applySnap(p, true));
+        this.drag.last = p;
+        this.notify();
+      }
+      return;
+    }
     if (this.drag.kind === "move") {
       const dx = p.x - this.drag.last.x;
       const dy = p.y - this.drag.last.y;
@@ -319,9 +375,46 @@ export class Editor {
     this.notify();
   }
 
-  doubleClick(): void {
+  doubleClick(p?: Point): void {
     if (this.tool === "polyline") this.finishPolyline();
     if (this.tool === "path") this.finishPath();
+    if (this.tool === "select" && p) this.addPointAt(p);
+  }
+
+  addPointAt(p: Point): void {
+    const obj = this.editableSelection();
+    if (!obj) {
+      this.status = "Select a path or polyline to add a point";
+      this.notify();
+      return;
+    }
+    this.checkpoint();
+    const ref = addNodeOnSegment(obj, this.applySnap(p), 8 / this.zoom);
+    if (!ref) {
+      this.undoStack.pop();
+      this.status = "Click a segment to add a point";
+      this.notify();
+      return;
+    }
+    this.selectedNode = ref;
+    this.status = "Point added";
+    this.notify();
+  }
+
+  deleteSelectedNode(): boolean {
+    const obj = this.editableSelection();
+    if (!obj || !this.selectedNode) return false;
+    this.checkpoint();
+    if (!deleteNode(obj, this.selectedNode)) {
+      this.undoStack.pop();
+      this.status = "Need at least two points";
+      this.notify();
+      return true;
+    }
+    this.selectedNode = null;
+    this.status = "Point deleted";
+    this.notify();
+    return true;
   }
 
   keyDown(key: string, ev: { ctrl: boolean; meta: boolean }): void {
@@ -340,6 +433,7 @@ export class Editor {
       return;
     }
     if (key === "Delete" || key === "Backspace") {
+      if (this.deleteSelectedNode()) return;
       this.deleteSelection();
       return;
     }
@@ -353,6 +447,7 @@ export class Editor {
       this.pathSegs = [];
       this.draft = null;
       this.tool = "select";
+      this.selectedNode = null;
       this.notify();
     }
   }

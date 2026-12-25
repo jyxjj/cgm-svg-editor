@@ -55,6 +55,24 @@ export function mountApp(root: HTMLElement): Editor {
   root.querySelector("#btn-undo")?.addEventListener("click", () => editor.undo());
   root.querySelector("#btn-redo")?.addEventListener("click", () => editor.redo());
   root.querySelector("#btn-delete")?.addEventListener("click", () => editor.deleteSelection());
+  root.querySelector("#btn-add-point")?.addEventListener("click", () => {
+    const obj = editor.editableSelection();
+    const nodes = editor.nodePoints().filter((n) => n.ref.kind === "anchor");
+    if (!obj || nodes.length < 2) {
+      editor.status = "Select a path or polyline, then add a point on a segment";
+      editor.notify();
+      return;
+    }
+    const a = nodes[nodes.length - 2].point;
+    const b = nodes[nodes.length - 1].point;
+    editor.addPointAt({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+  });
+  root.querySelector("#btn-del-point")?.addEventListener("click", () => {
+    if (!editor.deleteSelectedNode()) {
+      editor.status = "Select a node, then delete the point";
+      editor.notify();
+    }
+  });
   root.querySelector("#btn-group")?.addEventListener("click", () => editor.groupSelection(false));
   root.querySelector("#btn-ungroup")?.addEventListener("click", () => editor.ungroupSelection());
   root.querySelector("#btn-hotspot")?.addEventListener("click", () => editor.groupSelection(true));
@@ -125,7 +143,10 @@ export function mountApp(root: HTMLElement): Editor {
     editor.pointerUp(editor.screenToDoc(ev.clientX, ev.clientY, rect));
     lastScreen = null;
   });
-  stageWrap.addEventListener("dblclick", () => editor.doubleClick());
+  stageWrap.addEventListener("dblclick", (ev) => {
+    const rect = stageWrap.getBoundingClientRect();
+    editor.doubleClick(editor.screenToDoc(ev.clientX, ev.clientY, rect));
+  });
   stageWrap.addEventListener("wheel", (ev) => {
     ev.preventDefault();
     const factor = ev.deltaY < 0 ? 1.08 : 0.92;
@@ -214,6 +235,8 @@ function layout(): string {
       <button id="btn-redo">Redo</button>
       <button id="btn-snap" class="active">Snap</button>
       <button id="btn-delete">Delete</button>
+      <button id="btn-add-point">Add point</button>
+      <button id="btn-del-point">Delete point</button>
       <button id="btn-group">Group</button>
       <button id="btn-ungroup">Ungroup</button>
       <button id="btn-hotspot">Hotspot</button>
@@ -322,6 +345,7 @@ function propForm(obj: IllustrationObject): string {
     <div class="field"><label>Hotspot id</label><input data-prop="hsId" value="${escapeHtml(hs?.id || "")}" /></div>
     <div class="field"><label>Link</label><input data-prop="hsLink" value="${escapeHtml(hs?.link || "")}" /></div>
     <div class="field"><label>Screentip</label><input data-prop="hsTip" value="${escapeHtml(hs?.screentip || "")}" /></div>
+    ${obj.type === "path" || obj.type === "polyline" ? `<p class="hint">Nodes: click a square to select, drag to move, double-click a segment to add, Delete point to remove. Snap hits points and segments.</p>` : ""}
   `;
 }
 
@@ -378,6 +402,21 @@ function drawOverlay(svg: SVGSVGElement, editor: Editor, rect: DOMRect): void {
   if (editor.draft) {
     const b = objectBBox(editor.draft);
     parts.push(`<rect x="${editor.panX + b.x * editor.zoom}" y="${editor.panY + b.y * editor.zoom}" width="${Math.max(b.width, 1) * editor.zoom}" height="${Math.max(b.height, 1) * editor.zoom}" fill="none" stroke="#3fb950"/>`);
+  }
+  for (const node of editor.nodePoints()) {
+    const x = editor.panX + node.point.x * editor.zoom;
+    const y = editor.panY + node.point.y * editor.zoom;
+    const selected =
+      editor.selectedNode &&
+      editor.selectedNode.objectId === node.ref.objectId &&
+      editor.selectedNode.kind === node.ref.kind &&
+      editor.selectedNode.index === node.ref.index &&
+      editor.selectedNode.handle === node.ref.handle;
+    if (node.ref.kind === "handle") {
+      parts.push(`<circle cx="${x}" cy="${y}" r="4" fill="${selected ? "#3d8bfd" : "#fff"}" stroke="#0f766e"/>`);
+    } else {
+      parts.push(`<rect x="${x - 4}" y="${y - 4}" width="8" height="8" fill="${selected ? "#3d8bfd" : "#fff"}" stroke="#1d4ed8"/>`);
+    }
   }
   svg.innerHTML = parts.join("");
 }

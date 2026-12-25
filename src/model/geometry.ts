@@ -79,6 +79,9 @@ export function pointInBBox(p: Point, b: BBox, pad = 0): boolean {
 }
 
 export function objectCenter(obj: IllustrationObject): Point {
+  if (obj.type === "ellipse" || obj.type === "arc") return { x: obj.cx, y: obj.cy };
+  if (obj.type === "rectangle") return { x: obj.x + obj.width / 2, y: obj.y + obj.height / 2 };
+  if (obj.type === "text") return { x: obj.x, y: obj.y };
   return bboxCenter(objectBBox(obj));
 }
 
@@ -325,6 +328,76 @@ export function collectSnapPoints(obj: IllustrationObject): Point[] {
     case "group":
       return obj.children.flatMap(collectSnapPoints);
   }
+}
+
+export interface Segment {
+  a: Point;
+  b: Point;
+}
+
+export function collectSnapSegments(obj: IllustrationObject): Segment[] {
+  switch (obj.type) {
+    case "polyline": {
+      const pts = obj.closed && obj.points.length ? [...obj.points, obj.points[0]] : obj.points;
+      return pairs(pts);
+    }
+    case "rectangle":
+      return pairs([
+        { x: obj.x, y: obj.y },
+        { x: obj.x + obj.width, y: obj.y },
+        { x: obj.x + obj.width, y: obj.y + obj.height },
+        { x: obj.x, y: obj.y + obj.height },
+        { x: obj.x, y: obj.y },
+      ]);
+    case "ellipse":
+    case "arc": {
+      const pts: Point[] = [];
+      const start = obj.type === "arc" ? obj.startAngle : 0;
+      const sweep = obj.type === "arc" ? ((obj.endAngle - obj.startAngle + 360) % 360) || 360 : 360;
+      const steps = 24;
+      for (let i = 0; i <= steps; i++) {
+        const a = degToRad(start + (sweep * i) / steps);
+        pts.push({ x: obj.cx + obj.rx * Math.cos(a), y: obj.cy + obj.ry * Math.sin(a) });
+      }
+      return pairs(pts);
+    }
+    case "path":
+      return pairs(flattenPath(obj.segs));
+    case "text":
+      return [];
+    case "group":
+      return obj.children.flatMap(collectSnapSegments);
+  }
+}
+
+function pairs(pts: Point[]): Segment[] {
+  const out: Segment[] = [];
+  for (let i = 1; i < pts.length; i++) out.push({ a: pts[i - 1], b: pts[i] });
+  return out;
+}
+
+export function nearestOnSegment(p: Point, a: Point, b: Point): Point {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len2 = dx * dx + dy * dy;
+  if (len2 === 0) return { ...a };
+  let t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2;
+  t = Math.max(0, Math.min(1, t));
+  return { x: a.x + t * dx, y: a.y + t * dy };
+}
+
+export function nearestSegmentSnap(p: Point, segments: Segment[], radius: number): Point | null {
+  let best: Point | null = null;
+  let bestD = radius;
+  for (const s of segments) {
+    const q = nearestOnSegment(p, s.a, s.b);
+    const d = dist(p, q);
+    if (d <= bestD) {
+      bestD = d;
+      best = q;
+    }
+  }
+  return best;
 }
 
 export function nearestSnap(

@@ -121,8 +121,9 @@ export function exportCgm(doc: IllustrationDocument): Uint8Array {
   const bg = parseHex(doc.background);
   cmd(2, 7, (pw) => pw.colourDirect(bg.r, bg.g, bg.b));
 
-  // Hatch style definitions for indices 1-6 plus custom spacing via negative indices as needed
-  writeStandardHatches(cmd);
+  const hatchStyles = collectHatchStyles(doc);
+  hatchStyleLookup = new Map(hatchStyles.map((s) => [hatchKey(s), s.index]));
+  writeHatchStyles(cmd, hatchStyles, VDC_SCALE);
 
   cmd(0, 4, () => undefined);
 
@@ -155,26 +156,50 @@ export function exportCgm(doc: IllustrationDocument): Uint8Array {
   return w.toUint8Array();
 }
 
-function writeStandardHatches(
-  cmd: (cls: number, id: number, build: (pw: ParamWriter) => void) => void,
-): void {
-  const defs: { index: number; cross: boolean; dir: [number, number, number, number] }[] = [
-    { index: -1, cross: false, dir: [1, 0, 0, 1] },
-    { index: -2, cross: false, dir: [0, 1, 1, 0] },
-    { index: -3, cross: false, dir: [1, 1, -1, 1] },
-    { index: -4, cross: false, dir: [1, -1, 1, 1] },
-    { index: -5, cross: true, dir: [1, 0, 0, 1] },
-    { index: -6, cross: true, dir: [1, 1, 1, -1] },
-  ];
-  for (const d of defs) {
+interface HatchDef {
+  index: number;
+  angle: number;
+  spacing: number;
+  cross: boolean;
+}
+
+function collectHatchStyles(doc: IllustrationDocument): HatchDef[] {
+  const map = new Map<string, HatchDef>();
+  const visit = (obj: IllustrationObject) => {
+    if (obj.fill.kind === "hatch") {
+      const key = `${obj.fill.hatch.angle}|${obj.fill.hatch.spacing}|${obj.fill.hatch.cross}`;
+      if (!map.has(key)) {
+        map.set(key, {
+          index: -(map.size + 1),
+          angle: obj.fill.hatch.angle,
+          spacing: obj.fill.hatch.spacing,
+          cross: obj.fill.hatch.cross,
+        });
+      }
+    }
+    if (obj.type === "group") obj.children.forEach(visit);
+  };
+  for (const layer of doc.layers) layer.objects.forEach(visit);
+  return [...map.values()];
+}
+
+function hatchKey(h: { angle: number; spacing: number; cross: boolean }): string {
+  return `${h.angle}|${h.spacing}|${h.cross}`;
+}
+
+function writeHatchStyles(cmd: CmdFn, styles: HatchDef[], scale: number): void {
+  for (const style of styles) {
+    const rad = (-style.angle * Math.PI) / 180;
+    const dx = Math.cos(rad);
+    const dy = Math.sin(rad);
     cmd(2, 18, (pw) => {
-      pw.index(d.index);
-      pw.enumerated(d.cross ? 1 : 0);
-      pw.vdc(d.dir[0]);
-      pw.vdc(d.dir[1]);
-      pw.vdc(d.dir[2]);
-      pw.vdc(d.dir[3]);
-      pw.vdc(200);
+      pw.index(style.index);
+      pw.enumerated(style.cross ? 1 : 0);
+      pw.vdc(dx);
+      pw.vdc(dy);
+      pw.vdc(-dy);
+      pw.vdc(dx);
+      pw.vdc(Math.max(1, style.spacing * scale));
       pw.integer(1);
       pw.integer(1);
       pw.index(1);
@@ -183,6 +208,7 @@ function writeStandardHatches(
 }
 
 type CmdFn = (cls: number, id: number, build: (pw: ParamWriter) => void) => void;
+let hatchStyleLookup = new Map<string, number>();
 
 function writeObject(
   cmd: CmdFn,
@@ -285,8 +311,8 @@ function writeGeometry(
     }
   } else if (obj.type === "ellipse") {
     const c = map({ x: obj.cx, y: obj.cy });
-    const d1 = map(rotateIfNeeded(obj, { x: obj.cx + obj.rx, y: obj.cy }));
-    const d2 = map(rotateIfNeeded(obj, { x: obj.cx, y: obj.cy - obj.ry }));
+    const d1 = map({ x: obj.cx + obj.rx, y: obj.cy });
+    const d2 = map({ x: obj.cx, y: obj.cy - obj.ry });
     cmd(4, 17, (pw) => {
       pw.point(c.x, c.y);
       pw.point(d1.x, d1.y);
@@ -294,12 +320,12 @@ function writeGeometry(
     });
   } else if (obj.type === "arc") {
     const c = map({ x: obj.cx, y: obj.cy });
-    const d1 = map(rotateIfNeeded(obj, { x: obj.cx + obj.rx, y: obj.cy }));
-    const d2 = map(rotateIfNeeded(obj, { x: obj.cx, y: obj.cy - obj.ry }));
+    const d1 = map({ x: obj.cx + obj.rx, y: obj.cy });
+    const d2 = map({ x: obj.cx, y: obj.cy - obj.ry });
     const start = polar(obj.cx, obj.cy, obj.rx, obj.ry, obj.startAngle);
     const end = polar(obj.cx, obj.cy, obj.rx, obj.ry, obj.endAngle);
-    const sv = map(rotateIfNeeded(obj, start));
-    const ev = map(rotateIfNeeded(obj, end));
+    const sv = map(start);
+    const ev = map(end);
     cmd(4, 18, (pw) => {
       pw.point(c.x, c.y);
       pw.point(d1.x, d1.y);
@@ -308,7 +334,7 @@ function writeGeometry(
       pw.point(ev.x - c.x, ev.y - c.y);
     });
   } else if (obj.type === "path") {
-    writePath(cmd, obj.segs, map);
+    writePath(cmd, obj.segs, map, obj.fill.kind !== "none");
   } else if (obj.type === "text") {
     const pos = map({ x: obj.x, y: obj.y });
     const h = obj.fontSize * unit * VDC_SCALE;
@@ -318,15 +344,14 @@ function writeGeometry(
       pw.colourDirect(c.r, c.g, c.b);
     });
     cmd(5, 10, (pw) => pw.index(obj.fontFamily.toLowerCase().includes("times") ? 2 : obj.fontFamily.toLowerCase().includes("courier") ? 3 : 1));
-    if (obj.rotation) {
-      const r = degToRad(-obj.rotation);
-      cmd(5, 16, (pw) => {
-        pw.vdc(Math.cos(r) * 100);
-        pw.vdc(Math.sin(r) * 100);
-        pw.vdc(-Math.sin(r) * 100);
-        pw.vdc(Math.cos(r) * 100);
-      });
-    }
+    const th = degToRad(obj.rotation);
+    // Document Y is down; CGM VDC Y is up. Baseline follows SVG rotate().
+    cmd(5, 16, (pw) => {
+      pw.vdc(Math.sin(th) * 100);
+      pw.vdc(Math.cos(th) * 100);
+      pw.vdc(Math.cos(th) * 100);
+      pw.vdc(-Math.sin(th) * 100);
+    });
     cmd(4, 4, (pw) => {
       pw.point(pos.x, pos.y);
       pw.enumerated(1);
@@ -336,44 +361,50 @@ function writeGeometry(
   void heightMm;
 }
 
-function writePath(cmd: CmdFn, segs: PathSeg[], map: (p: Point) => Point): void {
-  const hasCurve = segs.some((s) => s.type === "C");
-  if (hasCurve) {
-    const pts: Point[] = [];
-    let cx = 0;
-    let cy = 0;
-    for (const s of segs) {
-      if (s.type === "M" && s.x != null && s.y != null) {
-        cx = s.x;
-        cy = s.y;
-      } else if (s.type === "L" && s.x != null && s.y != null) {
-        const a = map({ x: cx, y: cy });
-        const b = map({ x: s.x, y: s.y });
-        pts.push(a, a, b, b);
-        cx = s.x;
-        cy = s.y;
-      } else if (s.type === "C" && s.x != null && s.y != null) {
-        pts.push(
-          map({ x: cx, y: cy }),
-          map({ x: s.x1 ?? cx, y: s.y1 ?? cy }),
-          map({ x: s.x2 ?? s.x, y: s.y2 ?? s.y }),
-          map({ x: s.x, y: s.y }),
-        );
-        cx = s.x;
-        cy = s.y;
-      }
+function writePath(cmd: CmdFn, segs: PathSeg[], map: (p: Point) => Point, filled: boolean): void {
+  const closed = segs.some((s) => s.type === "Z");
+  const pts: Point[] = [];
+  let cx = 0;
+  let cy = 0;
+  let start: Point | null = null;
+  for (const s of segs) {
+    if (s.type === "M" && s.x != null && s.y != null) {
+      cx = s.x;
+      cy = s.y;
+      start = { x: cx, y: cy };
+    } else if (s.type === "L" && s.x != null && s.y != null) {
+      const a = map({ x: cx, y: cy });
+      const b = map({ x: s.x, y: s.y });
+      pts.push(a, a, b, b);
+      cx = s.x;
+      cy = s.y;
+    } else if (s.type === "C" && s.x != null && s.y != null) {
+      pts.push(
+        map({ x: cx, y: cy }),
+        map({ x: s.x1 ?? cx, y: s.y1 ?? cy }),
+        map({ x: s.x2 ?? s.x, y: s.y2 ?? s.y }),
+        map({ x: s.x, y: s.y }),
+      );
+      cx = s.x;
+      cy = s.y;
+    } else if (s.type === "Z" && start) {
+      const a = map({ x: cx, y: cy });
+      const b = map(start);
+      pts.push(a, a, b, b);
+      cx = start.x;
+      cy = start.y;
     }
-    if (pts.length >= 4) {
-      cmd(4, 26, (pw) => {
-        pw.enumerated(1);
-        for (const p of pts) pw.point(p.x, p.y);
-      });
-    }
+  }
+  if (pts.length >= 4) {
+    cmd(4, 26, (pw) => {
+      pw.enumerated(1);
+      for (const p of pts) pw.point(p.x, p.y);
+    });
     return;
   }
   const flat = flattenPath(segs).map(map);
   if (flat.length >= 2) {
-    cmd(4, 1, (pw) => {
+    cmd(4, closed || filled ? 7 : 1, (pw) => {
       for (const p of flat) pw.point(p.x, p.y);
     });
   }
@@ -397,8 +428,9 @@ function applyAttrs(cmd: CmdFn, obj: IllustrationObject): void {
     const f = parseHex(obj.fill.hatch.color);
     cmd(5, 22, (pw) => pw.enumerated(3));
     cmd(5, 23, (pw) => pw.colourDirect(f.r, f.g, f.b));
-    const idx = obj.fill.hatch.cross ? -5 : -Math.min(6, Math.max(1, obj.fill.hatch.index || 1));
-    cmd(5, 24, (pw) => pw.index(idx));
+    const styles = hatchStyleLookup;
+    const found = styles.get(hatchKey(obj.fill.hatch));
+    cmd(5, 24, (pw) => pw.index(found ?? -1));
   }
 }
 
@@ -431,6 +463,8 @@ export async function importCgm(buffer: ArrayBuffer | Uint8Array): Promise<Illus
   const fonts = ["Helvetica"];
   let scaleMm = 1;
   let metric = false;
+  let charRotation = 0;
+  const hatchDefs = new Map<number, { angle: number; spacing: number; cross: boolean }>();
 
   const pushObj = (obj: IllustrationObject) => {
     obj.stroke = createStroke({ color: lineColour, width: lineWidth });
@@ -440,9 +474,9 @@ export async function importCgm(buffer: ArrayBuffer | Uint8Array): Promise<Illus
         kind: "hatch",
         hatch: {
           index: Math.abs(hatchIndex) || 1,
-          angle: hatchAngle(hatchIndex),
-          spacing: 2,
-          cross: Math.abs(hatchIndex) === 5 || Math.abs(hatchIndex) === 6,
+          angle: hatchDefs.get(hatchIndex)?.angle ?? hatchAngle(hatchIndex),
+          spacing: hatchDefs.get(hatchIndex)?.spacing ?? 2,
+          cross: hatchDefs.get(hatchIndex)?.cross ?? (Math.abs(hatchIndex) === 5 || Math.abs(hatchIndex) === 6),
           color: fillColour,
         },
       });
@@ -499,6 +533,20 @@ export async function importCgm(buffer: ArrayBuffer | Uint8Array): Promise<Illus
     } else if (cls === 2 && id === 7) {
       const c = pr.colour();
       doc.background = c;
+    } else if (cls === 2 && id === 18) {
+      const index = pr.index();
+      const cross = pr.enumerated() === 1;
+      const dx = pr.vdc();
+      const dy = pr.vdc();
+      pr.vdc();
+      pr.vdc();
+      const duty = Math.abs(pr.vdc());
+      const per = vdcPerMm(extent, metric, scaleMm);
+      hatchDefs.set(index, {
+        angle: (Math.atan2(-dy, dx) * 180) / Math.PI,
+        spacing: Math.max(0.2, duty / per),
+        cross,
+      });
     } else if (cls === 3 && id === 1) {
       p.vdcInteger = pr.integer() as 16 | 32;
     } else if (cls === 3 && id === 2) {
@@ -548,18 +596,28 @@ export async function importCgm(buffer: ArrayBuffer | Uint8Array): Promise<Illus
         if (parent) parent.children.push(...layer.objects);
         else doc.layers.push(layer);
       } else if (node.kind === "grobject") {
-        const group = createGroup(node.children, true);
-        group.id = node.id;
-        group.hotspot = {
+        const hotspot = {
           id: node.id,
           link: node.attrs.linkuri?.[0] || "",
           screentip: node.attrs.screentip?.[0] || "",
           name: node.attrs.name?.[0] || node.attrs.linkuri?.[1] || "",
         };
-        group.visible = (node.attrs.visibility?.[0] || "on") !== "off";
+        const visible = (node.attrs.visibility?.[0] || "on") !== "off";
+        let placed: IllustrationObject;
+        if (node.children.length === 1) {
+          placed = node.children[0];
+          placed.hotspot = hotspot;
+          placed.visible = visible;
+        } else {
+          const group = createGroup(node.children, true);
+          group.id = node.id;
+          group.hotspot = hotspot;
+          group.visible = visible;
+          placed = group;
+        }
         const parent = stack[stack.length - 1];
-        if (parent) parent.children.push(group);
-        else currentLayer.objects.push(group);
+        if (parent) parent.children.push(placed);
+        else currentLayer.objects.push(placed);
       } else {
         const group = createGroup(node.children, false);
         group.id = node.id;
@@ -585,6 +643,14 @@ export async function importCgm(buffer: ArrayBuffer | Uint8Array): Promise<Illus
       charHeight = Math.abs(pr.vdc()) / vdcPerMm(extent, metric, scaleMm);
     } else if (cls === 5 && id === 10) {
       fontIndex = pr.index();
+    } else if (cls === 5 && id === 16) {
+      const upx = pr.vdc();
+      const upy = pr.vdc();
+      const basex = pr.vdc();
+      const basey = pr.vdc();
+      void upx;
+      void upy;
+      charRotation = (Math.atan2(-basey, basex) * 180) / Math.PI;
     } else if (inBody && cls === 4) {
       const map = makeMapper(extent, metric, scaleMm);
       if (id === 1 || id === 7) {
@@ -607,9 +673,10 @@ export async function importCgm(buffer: ArrayBuffer | Uint8Array): Promise<Illus
         const d1 = pr.point();
         const d2 = pr.point();
         const mc = map(c);
+        const md1 = map(d1);
         const rx = Math.hypot(d1.x - c.x, d1.y - c.y) / vdcPerMm(extent, metric, scaleMm);
         const ry = Math.hypot(d2.x - c.x, d2.y - c.y) / vdcPerMm(extent, metric, scaleMm);
-        const rot = radToDeg(Math.atan2(-(d1.y - c.y), d1.x - c.x));
+        const rot = radToDeg(Math.atan2(md1.y - mc.y, md1.x - mc.x));
         const el = createEllipse(mc.x, mc.y, rx, ry);
         el.rotation = rot;
         pushObj(el);
@@ -633,8 +700,8 @@ export async function importCgm(buffer: ArrayBuffer | Uint8Array): Promise<Illus
         const mc = map(c);
         const rx = Math.hypot(d1.x - c.x, d1.y - c.y) / vdcPerMm(extent, metric, scaleMm);
         const ry = Math.hypot(d2.x - c.x, d2.y - c.y) / vdcPerMm(extent, metric, scaleMm);
-        const start = radToDeg(Math.atan2(-sv.y, sv.x));
-        const end = radToDeg(Math.atan2(-ev.y, ev.x));
+        const start = ellipseParamAngle(sv.x, sv.y, d1.x - c.x, d1.y - c.y, d2.x - c.x, d2.y - c.y);
+        const end = ellipseParamAngle(ev.x, ev.y, d1.x - c.x, d1.y - c.y, d2.x - c.x, d2.y - c.y);
         pushObj(createArc(mc.x, mc.y, rx, ry, start, end));
       } else if (id === 26) {
         pr.enumerated();
@@ -643,15 +710,19 @@ export async function importCgm(buffer: ArrayBuffer | Uint8Array): Promise<Illus
         const segs: PathSeg[] = [];
         for (let i = 0; i + 3 < pts.length; i += 4) {
           if (i === 0) segs.push({ type: "M", x: pts[i].x, y: pts[i].y });
-          segs.push({
-            type: "C",
-            x1: pts[i + 1].x,
-            y1: pts[i + 1].y,
-            x2: pts[i + 2].x,
-            y2: pts[i + 2].y,
-            x: pts[i + 3].x,
-            y: pts[i + 3].y,
-          });
+          if (isStraightCubic(pts[i], pts[i + 1], pts[i + 2], pts[i + 3])) {
+            segs.push({ type: "L", x: pts[i + 3].x, y: pts[i + 3].y });
+          } else {
+            segs.push({
+              type: "C",
+              x1: pts[i + 1].x,
+              y1: pts[i + 1].y,
+              x2: pts[i + 2].x,
+              y2: pts[i + 2].y,
+              x: pts[i + 3].x,
+              y: pts[i + 3].y,
+            });
+          }
         }
         if (segs.length) pushObj(createPath(segs));
       } else if (id === 4) {
@@ -662,6 +733,7 @@ export async function importCgm(buffer: ArrayBuffer | Uint8Array): Promise<Illus
         t.fontSize = charHeight || 4;
         t.fontFamily = fonts[Math.max(0, fontIndex - 1)] || "Helvetica";
         t.fill = createFill({ kind: "solid", color: textColour });
+        t.rotation = charRotation;
         pushObj(t);
       }
     } else if (cls === 0 && id === 5) {
@@ -709,14 +781,36 @@ function makeMapper(
   scaleMm: number,
 ): (p: Point) => Point {
   const per = vdcPerMm(extent, metric, scaleMm);
-  const yUp = extent.y2 > extent.y1;
   const minX = Math.min(extent.x1, extent.x2);
   const maxY = Math.max(extent.y1, extent.y2);
-  const minY = Math.min(extent.y1, extent.y2);
+  // CGM VDC Y increases upward in this editor and in typical technical CGM.
+  // Document Y increases downward, so the larger VDC Y is the top of the page.
   return (p) => ({
     x: (p.x - minX) / per,
-    y: yUp ? (maxY - p.y) / per : (p.y - minY) / per,
+    y: (maxY - p.y) / per,
   });
+}
+
+function ellipseParamAngle(
+  vx: number,
+  vy: number,
+  d1x: number,
+  d1y: number,
+  d2x: number,
+  d2y: number,
+): number {
+  const det = d1x * d2y - d1y * d2x;
+  if (Math.abs(det) < 1e-9) return radToDeg(Math.atan2(-vy, vx));
+  const u = (vx * d2y - vy * d2x) / det;
+  const v = (d1x * vy - d1y * vx) / det;
+  // Parametric angle is computed in Y-up VDC; document angles are Y-down.
+  return radToDeg(-Math.atan2(v, u));
+}
+
+function isStraightCubic(p0: Point, p1: Point, p2: Point, p3: Point): boolean {
+  const d1 = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+  const d2 = Math.hypot(p2.x - p3.x, p2.y - p3.y);
+  return d1 < 0.05 && d2 < 0.05;
 }
 
 function hatchAngle(index: number): number {

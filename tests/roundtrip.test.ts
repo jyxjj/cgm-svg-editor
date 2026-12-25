@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { createEllipse, createEmptyDocument, createGroup, createRectangle, createText } from "../src/model/document";
+import { createEllipse, createEmptyDocument, createGroup, createPath, createPolyline, createRectangle, createText } from "../src/model/document";
+import { addNodeOnSegment, deleteNode, listNodes, moveNode } from "../src/model/nodes";
+import { collectSnapSegments, nearestSegmentSnap } from "../src/model/geometry";
 import { gifPixelSize } from "../src/model/geometry";
 import { exportCgm, importCgm } from "../src/io/cgm";
 import { encodeGif, readGifSize } from "../src/io/gif";
@@ -83,7 +85,36 @@ describe("CGM roundtrip", () => {
     const all = back.layers.flatMap((l) => l.objects);
     const hotspot = all.find((o) => o.hotspot?.id === "pump" || o.hotspot?.link.includes("pump"));
     expect(hotspot?.hotspot?.screentip).toBe("Pump");
-    expect(all.some((o) => o.fill.kind === "hatch" || (o.type === "group" && o.children.some((c) => c.fill.kind === "hatch")))).toBe(true);
+    expect(hotspot?.type).toBe("rectangle");
+    expect(hotspot?.fill.kind).toBe("hatch");
+    expect(hotspot?.fill.hatch.cross).toBe(true);
+    expect(hotspot?.fill.hatch.angle).toBeCloseTo(45, 0);
+    expect(hotspot?.fill.hatch.spacing).toBeCloseTo(2.5, 1);
+    if (hotspot?.type === "rectangle") {
+      expect(hotspot.x).toBeCloseTo(10, 1);
+      expect(hotspot.y).toBeCloseTo(12, 1);
+    }
+    const text = back.layers[0].objects.flatMap((o) => (o.type === "group" ? o.children : [o])).find((o) => o.type === "text");
+    expect(text?.type === "text" ? text.text : "").toBe("NOTE");
+    expect(back.layers[1].visible).toBe(true);
+  });
+
+  it("keeps path geometry, text, and hidden layers", async () => {
+    const doc = createEmptyDocument();
+    const path = createPath([
+      { type: "M", x: 20, y: 30 },
+      { type: "C", x1: 30, y1: 20, x2: 40, y2: 40, x: 50, y: 30 },
+    ]);
+    const text = createText(12, 70, "PUMP");
+    text.fontSize = 5;
+    doc.layers[0].objects.push(path, text);
+    doc.layers.push({ id: "hidden", name: "Hidden", visible: false, locked: false, objects: [createRectangle(80, 80, 10, 10)] });
+    const back = await importCgm(exportCgm(doc));
+    expect(back.layers[0].objects[0].type).toBe("path");
+    const importedText = back.layers[0].objects.find((o) => o.type === "text");
+    expect(importedText?.type === "text" ? importedText.text : "").toBe("PUMP");
+    expect(importedText?.type === "text" ? importedText.y : 0).toBeCloseTo(70, 1);
+    expect(back.layers.some((l) => l.name === "Hidden" && l.visible === false)).toBe(true);
   });
 
   it("imports a simple integer-VDC binary CGM", async () => {
@@ -119,5 +150,29 @@ describe("CGM roundtrip", () => {
     const objs = doc.layers.flatMap((l) => l.objects);
     expect(objs.some((o) => o.type === "rectangle")).toBe(true);
     expect(objs.some((o) => o.type === "polyline")).toBe(true);
+  });
+});
+
+describe("path node editing and segment snap", () => {
+  it("adds, moves, and deletes polyline points", () => {
+    const line = createPolyline([
+      { x: 0, y: 0 },
+      { x: 10, y: 0 },
+    ]);
+    const added = addNodeOnSegment(line, { x: 5, y: 0.2 }, 1);
+    expect(added?.index).toBe(1);
+    expect(line.points).toHaveLength(3);
+    moveNode(line, added!, { x: 5, y: 4 });
+    expect(line.points[1]).toEqual({ x: 5, y: 4 });
+    expect(deleteNode(line, added!)).toBe(true);
+    expect(line.points).toHaveLength(2);
+    expect(listNodes(line)).toHaveLength(2);
+  });
+
+  it("snaps to the nearest point on a segment", () => {
+    const rect = createRectangle(0, 0, 20, 10);
+    const hit = nearestSegmentSnap({ x: 8, y: 0.4 }, collectSnapSegments(rect), 1);
+    expect(hit?.x).toBeCloseTo(8, 5);
+    expect(hit?.y).toBeCloseTo(0, 5);
   });
 });
